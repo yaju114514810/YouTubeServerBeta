@@ -1,4 +1,4 @@
-# KuroStream (YouTubeServerBeta-)
+# 寿司tube
 
 自前マルチノード Invidious API クラスタ・リバースプロキシ・自動復旧ストリームエンジン・海外動画自動翻訳・正規 Edu再生（`youtubeeducation.com`）・全サーバー死活監視を搭載した動画配信プラットフォームです。
 
