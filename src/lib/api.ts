@@ -172,3 +172,34 @@ export function extractVideoId(input: string): string {
   }
   return trimmed;
 }
+
+export function toProxyImageUrl(rawUrl?: string, serverNum: 1 | 2 | 3 = 2): string {
+  if (!rawUrl || typeof rawUrl !== 'string') return '';
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return '';
+  if (trimmed.startsWith('/api/') || trimmed.startsWith('data:') || trimmed.startsWith('blob:')) {
+    return trimmed;
+  }
+  const normalized = trimmed.startsWith('//') ? `https:${trimmed}` : trimmed;
+  if (!/^https?:\/\//i.test(normalized)) return trimmed;
+  try {
+    const u = new URL(normalized);
+    const host = u.hostname.toLowerCase();
+    if (
+      host.endsWith('ytimg.com') ||
+      host.endsWith('ggpht.com') ||
+      host.endsWith('googleusercontent.com')
+    ) {
+      return `/api/v1/media-proxy?url=${encodeURIComponent(normalized)}`;
+    }
+    if (host.endsWith('pximg.net') || host.endsWith('donmai.us')) {
+      return `/api/pixiv/image-proxy?url=${encodeURIComponent(normalized)}`;
+    }
+    if (host.endsWith('nimg.jp') || host.endsWith('nicovideo.jp')) {
+      return `/api/niconico/thumbnail-proxy?url=${encodeURIComponent(normalized)}`;
+    }
+    return `/api/proxy/asset?srv=${serverNum}&url=${encodeURIComponent(normalized)}`;
+  } catch {
+    return trimmed;
+  }
+}

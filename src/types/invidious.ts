@@ -93,15 +93,20 @@ export interface VideoResponse {
   googlevideoProxyUrl?: string;
   eduEmbed?: EduEmbedConfig;
   upstreamSource?: string;
+  streamExpiresAt?: number;
+  streamRemainingSeconds?: number;
 }
 
 export interface StreamConfigStatus {
   hasCookies: boolean;
+  hasPixivCookie?: boolean;
   customUpstreamUrl: string;
   outboundProxyUrl: string;
   oauthAuthorized: boolean;
   poTokenReady: boolean;
   ffmpegAvailable: boolean;
+  youtubeServersCount?: number;
+  niconicoServersCount?: number;
 }
 
 export interface YouTubeAuthStatus {
@@ -170,7 +175,27 @@ export interface CommentItem {
   authorIsChannelOwner: boolean;
   replies?: {
     replyCount: number;
+    continuation?: string;
   };
+}
+
+export interface CommentReplyItem {
+  author: string;
+  authorThumbnails: { url: string; width: number; height: number }[];
+  authorId: string;
+  content: string;
+  contentHtml: string;
+  publishedText: string;
+  likeCount: number;
+  commentId: string;
+  authorIsChannelOwner: boolean;
+}
+
+export interface CommentRepliesResponse {
+  ok: boolean;
+  videoId: string;
+  replies: CommentReplyItem[];
+  nextContinuation?: string;
 }
 
 export interface CommentsResponse {
@@ -356,8 +381,12 @@ export interface EduEmbedConfig {
   proxyFallbackAvailable?: boolean;
 }
 
+export type ServerHealthState = 'healthy' | 'expiring_soon' | 'critical' | 'expired';
+
 export interface ClusterServerNode {
   id: string;
+  serverNumber?: number;
+  platform?: 'youtube' | 'niconico';
   name: string;
   tier: ServerTier;
   tierLabel: string;
@@ -369,6 +398,23 @@ export interface ClusterServerNode {
   priority: number;
   port?: number;
   handledRequests?: number;
+  expiresAt?: number;
+  ttlSeconds?: number;
+  remainingSeconds?: number;
+  healthState?: ServerHealthState;
+  expiryReason?: string;
+  uptimePct?: number;
+  consecutiveSuccesses?: number;
+}
+
+export interface ServerTtlSnapshot {
+  checkedAt: string;
+  serverTimeMs: number;
+  youtubeCount: number;
+  niconicoCount: number;
+  soonestExpirySeconds: number;
+  criticalNodes: number;
+  nodes: ClusterServerNode[];
 }
 
 export interface FallbackAttempt {
@@ -397,7 +443,15 @@ export interface AutoFallbackStreamResponse {
   maxQuality: string;
 }
 
-export type LiveServerCategory = 'self-cluster' | 'invidious' | 'zernio' | 'piped' | 'poketube' | 'hyperpipe' | 'proxy';
+export type LiveServerCategory =
+  | 'self-cluster'
+  | 'niconico-cluster'
+  | 'invidious'
+  | 'zernio'
+  | 'piped'
+  | 'poketube'
+  | 'hyperpipe'
+  | 'proxy';
 export type LiveServerStatus = 'alive' | 'degraded' | 'dead';
 
 export interface LiveServerCheckItem {
@@ -417,18 +471,23 @@ export interface LiveServerCheckItem {
   note?: string;
   streamVerified?: boolean;
   reliabilityScore?: number;
+  expiresAt?: number;
+  remainingSeconds?: number;
+  healthState?: ServerHealthState;
 }
 
 export interface LiveServersResponse {
   checkedAt: string;
   elapsedMs?: number;
   candidatePoolSize?: number;
+  filteredCount?: number;
   summary: {
     total: number;
     alive: number;
     degraded: number;
     dead: number;
     clusterAlive: number;
+    niconicoAlive?: number;
     invidiousAlive: number;
     zernioAlive: number;
     pipedAlive: number;
@@ -483,4 +542,233 @@ export interface AppSettings {
   autoExternalRecovery: boolean;
   customInvidiousUrl: string;
   customZernioUrl: string;
+  pixivR18Enabled: boolean;
+  danmakuEnabled: boolean;
+  danmakuOpacity: number;
+}
+
+// ---------------------------------------------------------------------------
+// Pixiv Types
+// ---------------------------------------------------------------------------
+export type PixivAgeMode = 'all' | 'safe' | 'r18';
+
+export interface PixivIllustItem {
+  id: string;
+  title: string;
+  userId: string;
+  userName: string;
+  profileImageUrl?: string;
+  thumbUrl: string;
+  regularUrl: string;
+  originalUrl?: string;
+  width: number;
+  height: number;
+  pageCount: number;
+  isR18: boolean;
+  xRestrict: number;
+  tags: string[];
+  bookmarkCount?: number;
+  viewCount?: number;
+  createDate?: string;
+  sourceKind?: 'pixiv' | 'danbooru-pixiv';
+}
+
+export interface PixivSearchResponse {
+  ok: boolean;
+  query: string;
+  mode: PixivAgeMode;
+  page: number;
+  authenticated: boolean;
+  sourceNote?: string;
+  items: PixivIllustItem[];
+}
+
+export interface PixivPageItem {
+  pageIndex: number;
+  thumbUrl: string;
+  smallUrl: string;
+  regularUrl: string;
+  originalUrl: string;
+  width: number;
+  height: number;
+}
+
+export interface PixivIllustDetail extends PixivIllustItem {
+  description: string;
+  likeCount: number;
+  commentCount: number;
+  pages: PixivPageItem[];
+}
+
+// ---------------------------------------------------------------------------
+// Niconico Types
+// ---------------------------------------------------------------------------
+export interface NiconicoVideoItem {
+  contentId: string;
+  title: string;
+  description: string;
+  viewCount: number;
+  commentCount: number;
+  mylistCount: number;
+  likeCount?: number;
+  lengthSeconds: number;
+  startTime: string;
+  thumbnailUrl: string;
+  tags: string[];
+  userName?: string;
+  userId?: string;
+  userIconUrl?: string;
+}
+
+export interface NiconicoCommentItem {
+  id: string;
+  no: number;
+  vposMs: number;
+  body: string;
+  commands: string[];
+  postedAt: string;
+  isPremium?: boolean;
+  fork?: string;
+}
+
+export interface NiconicoServerOption {
+  serverNumber: 1 | 2 | 3;
+  id: string;
+  name: string;
+  tier: ServerTier;
+  tierLabel: string;
+  port: number;
+  streamUrl: string;
+  qualityLabel: string;
+  expiresAt?: number;
+  remainingSeconds?: number;
+}
+
+export interface NiconicoWatchResponse {
+  ok: boolean;
+  video: NiconicoVideoItem;
+  hlsProxyUrl: string | null;
+  availableQualities: {
+    id: string;
+    label: string;
+    width: number;
+    height: number;
+    bitRate: number;
+  }[];
+  servers: NiconicoServerOption[];
+  comments: NiconicoCommentItem[];
+  expiresAt: number;
+  remainingSeconds: number;
+  playable: boolean;
+  note?: string;
+}
+
+// ---------------------------------------------------------------------------
+// Eromanga Reader Types (Momonga / DoujinSmart / Itadou)
+// ---------------------------------------------------------------------------
+export type MangaSource = 'momonga' | 'doujinsmart' | 'itadou';
+
+export interface MangaItem {
+  id: string;
+  source: MangaSource;
+  sourceLabel: string;
+  title: string;
+  url: string;
+  coverUrl: string;
+  tags: string[];
+  parody?: string;
+  dateLabel: string;
+  pageCount?: number;
+}
+
+export interface MangaDetail extends MangaItem {
+  pages: string[];
+  circle?: string;
+  author?: string;
+}
+
+export interface MangaListResponse {
+  ok: boolean;
+  source: MangaSource | 'all';
+  query?: string;
+  page: number;
+  items: MangaItem[];
+}
+
+// ---------------------------------------------------------------------------
+// Stealth Web Proxy & DuckDuckGo Search Types
+// ---------------------------------------------------------------------------
+export interface ProxyServerNode {
+  serverNumber: 1 | 2 | 3;
+  id: string;
+  name: string;
+  profile: 'fast' | 'stealth' | 'compat';
+  profileLabel: string;
+  port: number;
+  status: 'online' | 'degraded';
+  latencyMs: number;
+  description: string;
+  handledRequests: number;
+}
+
+export interface ProxySearchResult {
+  title: string;
+  url: string;
+  displayUrl: string;
+  snippet: string;
+}
+
+export interface ProxySearchResponse {
+  ok: boolean;
+  query: string;
+  serverNumber: 1 | 2 | 3;
+  elapsedMs: number;
+  results: ProxySearchResult[];
+}
+
+export interface ProxySuggestResponse {
+  query: string;
+  suggestions: string[];
+}
+
+export interface ProxyInspectResponse {
+  ok: boolean;
+  url: string;
+  finalUrl: string;
+  title: string;
+  serverNumber: 1 | 2 | 3;
+  statusCode: number;
+  elapsedMs: number;
+  adsBlockedCount: number;
+  charset: string;
+  textExcerpt: string;
+  links: { text: string; url: string }[];
+  renderUrl: string;
+}
+
+export interface ProxyBookmarkEntry {
+  id: string;
+  title: string;
+  url: string;
+  addedAt: number;
+}
+
+// ---------------------------------------------------------------------------
+// Unified Favorites Store
+// ---------------------------------------------------------------------------
+export interface FavoriteChannelEntry {
+  channelId: string;
+  author: string;
+  avatarUrl?: string;
+  subCountText?: string;
+  addedAt: number;
+}
+
+export interface FavoriteStore {
+  youtubeVideos: RecommendedVideo[];
+  youtubeChannels: FavoriteChannelEntry[];
+  pixivIllusts: PixivIllustItem[];
+  niconicoVideos: NiconicoVideoItem[];
+  mangaItems: MangaItem[];
+  proxyBookmarks: ProxyBookmarkEntry[];
 }

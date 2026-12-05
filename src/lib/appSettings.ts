@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import type { AppSettings, TargetTranslationLang } from '../types/invidious';
 
-const STORAGE_KEY = 'kurostream_app_settings_v1';
+const STORAGE_KEY = 'kurostream_app_settings_v2';
 const SETTINGS_EVENT = 'kurostream:settings-updated';
 
 export const TRANSLATION_LANG_OPTIONS: { code: TargetTranslationLang; label: string }[] = [
@@ -23,19 +23,32 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
   autoExternalRecovery: true,
   customInvidiousUrl: '',
   customZernioUrl: '',
+  pixivR18Enabled: true,
+  danmakuEnabled: true,
+  danmakuOpacity: 0.9,
 };
 
 export function loadAppSettings(): AppSettings {
   if (typeof window === 'undefined') return { ...DEFAULT_APP_SETTINGS };
   try {
-    const raw = window.localStorage.getItem(STORAGE_KEY);
+    const raw =
+      window.localStorage.getItem(STORAGE_KEY) ||
+      window.localStorage.getItem('kurostream_app_settings_v1');
     if (!raw) return { ...DEFAULT_APP_SETTINGS };
     const parsed = JSON.parse(raw) as Partial<AppSettings>;
     return {
       ...DEFAULT_APP_SETTINGS,
       ...parsed,
-      customInvidiousUrl: typeof parsed.customInvidiousUrl === 'string' ? parsed.customInvidiousUrl.trim() : '',
-      customZernioUrl: typeof parsed.customZernioUrl === 'string' ? parsed.customZernioUrl.trim() : '',
+      customInvidiousUrl:
+        typeof parsed.customInvidiousUrl === 'string' ? parsed.customInvidiousUrl.trim() : '',
+      customZernioUrl:
+        typeof parsed.customZernioUrl === 'string' ? parsed.customZernioUrl.trim() : '',
+      pixivR18Enabled: typeof parsed.pixivR18Enabled === 'boolean' ? parsed.pixivR18Enabled : true,
+      danmakuEnabled: typeof parsed.danmakuEnabled === 'boolean' ? parsed.danmakuEnabled : true,
+      danmakuOpacity:
+        typeof parsed.danmakuOpacity === 'number' && parsed.danmakuOpacity >= 0.1 && parsed.danmakuOpacity <= 1
+          ? parsed.danmakuOpacity
+          : 0.9,
     };
   } catch {
     return { ...DEFAULT_APP_SETTINGS };

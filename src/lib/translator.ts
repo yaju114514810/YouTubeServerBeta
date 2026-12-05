@@ -82,7 +82,7 @@ export async function translateTexts(
           const origText = sliceTexts[idx];
           const translated = typeof tr === 'string' && tr.trim() ? tr : origText;
           results[origIdx] = translated;
-          if (clientTranslationCache.size > 1500) {
+          if (clientTranslationCache.size > 2000) {
             const firstKey = clientTranslationCache.keys().next().value;
             if (firstKey !== undefined) clientTranslationCache.delete(firstKey);
           }
@@ -95,4 +95,26 @@ export async function translateTexts(
   }
 
   return results;
+}
+
+/**
+ * Translates an array of raw tags/labels (converting snake_case underscores to spaces)
+ * and returns a Record<rawTag, translatedTag> map.
+ */
+export async function translateTagsMap(
+  tags: string[],
+  targetLang: TargetTranslationLang,
+): Promise<Record<string, string>> {
+  const unique = Array.from(new Set(tags.map((t) => t.trim()).filter(Boolean))).slice(0, 60);
+  if (unique.length === 0) return {};
+  const normalized = unique.map((t) => t.replace(/_/g, ' '));
+  const translated = await translateTexts(normalized, targetLang);
+  const map: Record<string, string> = {};
+  unique.forEach((orig, idx) => {
+    const out = translated[idx];
+    if (out && out !== orig && out !== normalized[idx]) {
+      map[orig] = out;
+    }
+  });
+  return map;
 }
