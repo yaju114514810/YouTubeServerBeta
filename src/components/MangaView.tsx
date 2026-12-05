@@ -30,7 +30,8 @@ interface MangaViewProps {
 }
 
 const SOURCES: { id: 'all' | MangaSource; label: string }[] = [
-  { id: 'all', label: 'すべて (3サイト)' },
+  { id: 'all', label: 'すべて (4サイト)' },
+  { id: 'raw', label: '漫画Raw' },
   { id: 'momonga', label: 'モモンガッ' },
   { id: 'doujinsmart', label: '同人スマート' },
   { id: 'itadou', label: 'イタドウ' },
@@ -133,19 +134,22 @@ export function MangaView({ externalSearchQuery = '', initialMangaRef }: MangaVi
     };
   }, [items, settings.autoTranslateEnabled, settings.translateTitles, settings.targetLang]);
 
-  const openReader = async (item: MangaItem) => {
+  const openReader = async (item: MangaItem, chapterUrl?: string) => {
     setReaderItem(item);
-    setReaderDetail(null);
+    if (!chapterUrl) {
+      setReaderDetail(null);
+    }
     setReaderError(null);
     setReaderLoading(true);
     setPageIdx(0);
     try {
+      const chParam = chapterUrl ? `&chapterUrl=${encodeURIComponent(chapterUrl)}` : '';
       const res = await probeApi<{ ok: boolean; detail: MangaDetail }>(
-        `/api/manga/detail?source=${encodeURIComponent(item.source)}&url=${encodeURIComponent(item.url)}`,
+        `/api/manga/detail?source=${encodeURIComponent(item.source)}&url=${encodeURIComponent(item.url)}&id=${encodeURIComponent(item.id)}${chParam}`,
       );
       setReaderDetail(res.data.detail);
       if (!res.data.detail?.pages?.length) {
-        setReaderError('この作品のページ画像を抽出できませんでした。別作品をお試しください。');
+        setReaderError('この作品のページ画像を抽出できませんでした。別作品または別話をお試しください。');
       }
     } catch (err) {
       setReaderError(err instanceof Error ? err.message : '漫画データの取得に失敗しました');
@@ -224,7 +228,7 @@ export function MangaView({ externalSearchQuery = '', initialMangaRef }: MangaVi
 
             <div className="inline-flex items-center gap-1.5 text-xs font-medium text-emerald-600 dark:text-emerald-400">
               <ShieldCheck className="h-4 w-4 shrink-0" />
-              <span>モモンガッ · 同人スマート · イタドウ (広告完全除去)</span>
+              <span>モモンガッ · 同人スマート · イタドウ · 漫画Raw (全画像プロキシ経由 · 広告完全除去)</span>
             </div>
           </div>
 
@@ -239,7 +243,7 @@ export function MangaView({ externalSearchQuery = '', initialMangaRef }: MangaVi
               type="text"
               value={queryInput}
               onChange={(e) => setQueryInput(e.target.value)}
-              placeholder="作品名・サークル・タグを検索..."
+              placeholder="作品名・漫画Raw・サークル・タグを検索..."
               className="h-11 flex-1 min-w-0 bg-transparent px-4 text-sm text-[#0f0f0f] dark:text-[#f1f1f1] focus:outline-none"
             />
             {queryInput && (
@@ -482,7 +486,22 @@ export function MangaView({ externalSearchQuery = '', initialMangaRef }: MangaVi
               <h3 className="truncate text-sm sm:text-base font-bold">{displayReaderTitle}</h3>
             </div>
 
-            <div className="flex items-center gap-2 shrink-0">
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              {readerDetail?.chapters && readerDetail.chapters.length > 0 && (
+                <select
+                  value={readerDetail.activeChapterUrl || readerDetail.chapters[0].url}
+                  onChange={(e) => openReader(readerItem, e.target.value)}
+                  aria-label="話数・チャプター選択"
+                  className="h-9 max-w-[180px] rounded-full bg-zinc-800 px-3 text-xs font-semibold text-white border border-zinc-700 focus:outline-none"
+                >
+                  {readerDetail.chapters.map((ch) => (
+                    <option key={ch.url} value={ch.url}>
+                      {ch.title}
+                    </option>
+                  ))}
+                </select>
+              )}
+
               {readerDetail?.pages?.length ? (
                 <span className="font-mono text-xs text-zinc-300 tabular-nums px-2">
                   {readerMode === 'paged'

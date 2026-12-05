@@ -570,7 +570,7 @@ export interface PixivIllustItem {
   bookmarkCount?: number;
   viewCount?: number;
   createDate?: string;
-  sourceKind?: 'pixiv' | 'danbooru-pixiv';
+  sourceKind?: 'pixiv' | 'danbooru-pixiv' | 'yandere-r18' | 'booru-r18';
 }
 
 export interface PixivSearchResponse {
@@ -664,9 +664,15 @@ export interface NiconicoWatchResponse {
 }
 
 // ---------------------------------------------------------------------------
-// Eromanga Reader Types (Momonga / DoujinSmart / Itadou)
+// Manga Reader Types (Momonga / DoujinSmart / Itadou / MangaRaw)
 // ---------------------------------------------------------------------------
-export type MangaSource = 'momonga' | 'doujinsmart' | 'itadou';
+export type MangaSource = 'momonga' | 'doujinsmart' | 'itadou' | 'raw';
+
+export interface MangaChapter {
+  id: string;
+  title: string;
+  url: string;
+}
 
 export interface MangaItem {
   id: string;
@@ -685,6 +691,8 @@ export interface MangaDetail extends MangaItem {
   pages: string[];
   circle?: string;
   author?: string;
+  chapters?: MangaChapter[];
+  activeChapterUrl?: string;
 }
 
 export interface MangaListResponse {

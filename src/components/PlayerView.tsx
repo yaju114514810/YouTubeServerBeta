@@ -736,16 +736,24 @@ export function PlayerView({
       const targetProg =
         video.formatStreams.find((f) => f.itag === selectedVideoItag) || video.formatStreams[0];
       if (!targetProg) return '';
-      if (browserResolvedMode && targetProg.url) return targetProg.url;
-      return `/latest_version?id=${encodeURIComponent(video.videoId)}&itag=${encodeURIComponent(targetProg.itag)}`;
+      const srcParam =
+        targetProg.url && targetProg.url.startsWith('http')
+          ? `&src=${encodeURIComponent(targetProg.url)}`
+          : '';
+      return `/api/v1/stream/googlevideo/${encodeURIComponent(video.videoId)}?itag=${encodeURIComponent(targetProg.itag)}&profile=${optMode === 'stable' ? 'stable' : 'fast'}${srcParam}`;
     }
     if (engineMode === 'sync' && selectedVideoItag) {
       const track = video.adaptiveFormats.find((f) => f.itag === selectedVideoItag);
-      if (browserResolvedMode && track?.url) return track.url;
-      return `/latest_version?id=${encodeURIComponent(video.videoId)}&itag=${encodeURIComponent(selectedVideoItag)}`;
+      const srcParam =
+        track?.url && track.url.startsWith('http')
+          ? `&src=${encodeURIComponent(track.url)}`
+          : '';
+      return `/latest_version?id=${encodeURIComponent(video.videoId)}&itag=${encodeURIComponent(selectedVideoItag)}${srcParam}`;
     }
     if (engineMode === 'relay' && selectedRelayUrl) {
-      return selectedRelayUrl;
+      return selectedRelayUrl.startsWith('/')
+        ? selectedRelayUrl
+        : `/latest_version?id=${encodeURIComponent(video.videoId)}&itag=18&src=${encodeURIComponent(selectedRelayUrl)}`;
     }
     return '';
   }, [
@@ -755,7 +763,6 @@ export function PlayerView({
     selectedVideoItag,
     selectedAudioItag,
     selectedRelayUrl,
-    browserResolvedMode,
     optMode,
     muxSeekOffsetSec,
     hlsFallbackToGen,
@@ -764,12 +771,13 @@ export function PlayerView({
   const activeAudioSrc = useMemo(() => {
     if (typeof selectedServerNum === 'number') return '';
     if (!video || engineMode !== 'sync' || !selectedAudioItag) return '';
-    if (browserResolvedMode) {
-      const track = video.adaptiveFormats.find((f) => f.itag === selectedAudioItag);
-      if (track?.url) return track.url;
-    }
-    return `/latest_version?id=${encodeURIComponent(video.videoId)}&itag=${encodeURIComponent(selectedAudioItag)}`;
-  }, [selectedServerNum, video, engineMode, selectedAudioItag, browserResolvedMode]);
+    const track = video.adaptiveFormats.find((f) => f.itag === selectedAudioItag);
+    const srcParam =
+      track?.url && track.url.startsWith('http')
+        ? `&src=${encodeURIComponent(track.url)}`
+        : '';
+    return `/latest_version?id=${encodeURIComponent(video.videoId)}&itag=${encodeURIComponent(selectedAudioItag)}${srcParam}`;
+  }, [selectedServerNum, video, engineMode, selectedAudioItag]);
 
   const runExternalAutoRecovery = async (): Promise<boolean> => {
     if (!video || recoveringExternal) return false;

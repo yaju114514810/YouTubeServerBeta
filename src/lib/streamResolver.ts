@@ -147,33 +147,41 @@ function mapInvidiousPayload(
   const hlsUrl = typeof d?.hlsUrl === 'string' && d.hlsUrl ? d.hlsUrl : undefined;
 
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  const adaptiveFormats: AdaptiveFormat[] = adaptiveRaw.map((f: any) => ({
-    bitrate: String(f.bitrate || '0'),
-    url: String(f.url || ''),
-    proxyUrl: `/latest_version?id=${encodeURIComponent(videoId)}&itag=${encodeURIComponent(String(f.itag || ''))}`,
-    itag: String(f.itag || ''),
-    type: String(f.type || ''),
-    container: String(f.container || 'mp4'),
-    encoding: String(f.encoding || ''),
-    qualityLabel: String(f.qualityLabel || ''),
-    resolution: String(f.resolution || f.qualityLabel || ''),
-    fps: typeof f.fps === 'number' ? f.fps : undefined,
-    audioQuality: f.audioQuality,
-    audioChannels: f.audioChannels,
-  }));
+  const adaptiveFormats: AdaptiveFormat[] = adaptiveRaw.map((f: any) => {
+    const rawUrl = String(f.url || '');
+    const srcQ = rawUrl.startsWith('http') ? `&src=${encodeURIComponent(rawUrl)}` : '';
+    return {
+      bitrate: String(f.bitrate || '0'),
+      url: rawUrl,
+      proxyUrl: `/latest_version?id=${encodeURIComponent(videoId)}&itag=${encodeURIComponent(String(f.itag || ''))}${srcQ}`,
+      itag: String(f.itag || ''),
+      type: String(f.type || ''),
+      container: String(f.container || 'mp4'),
+      encoding: String(f.encoding || ''),
+      qualityLabel: String(f.qualityLabel || ''),
+      resolution: String(f.resolution || f.qualityLabel || ''),
+      fps: typeof f.fps === 'number' ? f.fps : undefined,
+      audioQuality: f.audioQuality,
+      audioChannels: f.audioChannels,
+    };
+  });
 
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  const formatStreams: FormatStream[] = formatsRaw.map((f: any) => ({
-    url: String(f.url || ''),
-    proxyUrl: `/api/v1/stream/googlevideo/${encodeURIComponent(videoId)}?itag=${encodeURIComponent(String(f.itag || ''))}`,
-    itag: String(f.itag || ''),
-    type: String(f.type || ''),
-    quality: String(f.quality || ''),
-    container: String(f.container || 'mp4'),
-    encoding: String(f.encoding || 'h264'),
-    qualityLabel: String(f.qualityLabel || ''),
-    resolution: String(f.resolution || f.qualityLabel || ''),
-  }));
+  const formatStreams: FormatStream[] = formatsRaw.map((f: any) => {
+    const rawUrl = String(f.url || '');
+    const srcQ = rawUrl.startsWith('http') ? `&src=${encodeURIComponent(rawUrl)}` : '';
+    return {
+      url: rawUrl,
+      proxyUrl: `/api/v1/stream/googlevideo/${encodeURIComponent(videoId)}?itag=${encodeURIComponent(String(f.itag || ''))}${srcQ}`,
+      itag: String(f.itag || ''),
+      type: String(f.type || ''),
+      quality: String(f.quality || ''),
+      container: String(f.container || 'mp4'),
+      encoding: String(f.encoding || 'h264'),
+      qualityLabel: String(f.qualityLabel || ''),
+      resolution: String(f.resolution || f.qualityLabel || ''),
+    };
+  });
 
   const hlsProxyUrl = hlsUrl
     ? `/api/v1/stream/hls-proxy?url=${encodeURIComponent(hlsUrl)}`
@@ -206,51 +214,60 @@ function mapPipedPayload(
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     .filter((v: any) => !v.videoOnly && v.url)
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    .map((v: any) => ({
-      url: String(v.url),
-      proxyUrl: `/api/v1/stream/googlevideo/${encodeURIComponent(videoId)}?itag=${encodeURIComponent(String(v.itag || v.quality || '22'))}`,
-      itag: String(v.itag || v.quality || '22'),
-      type: String(v.mimeType || 'video/mp4'),
-      quality: String(v.quality || ''),
-      container: String(v.format || 'mp4').toLowerCase(),
-      encoding: String(v.codec || 'h264'),
-      qualityLabel: String(v.quality || ''),
-      resolution: String(v.quality || ''),
-    }));
+    .map((v: any) => {
+      const rawUrl = String(v.url);
+      return {
+        url: rawUrl,
+        proxyUrl: `/api/v1/stream/googlevideo/${encodeURIComponent(videoId)}?itag=${encodeURIComponent(String(v.itag || v.quality || '22'))}&src=${encodeURIComponent(rawUrl)}`,
+        itag: String(v.itag || v.quality || '22'),
+        type: String(v.mimeType || 'video/mp4'),
+        quality: String(v.quality || ''),
+        container: String(v.format || 'mp4').toLowerCase(),
+        encoding: String(v.codec || 'h264'),
+        qualityLabel: String(v.quality || ''),
+        resolution: String(v.quality || ''),
+      };
+    });
 
   const adaptiveFormats: AdaptiveFormat[] = [
     ...vList
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       .filter((v: any) => v.videoOnly && v.url)
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      .map((v: any) => ({
-        bitrate: String(v.bitrate || '0'),
-        url: String(v.url),
-        proxyUrl: `/latest_version?id=${encodeURIComponent(videoId)}&itag=${encodeURIComponent(String(v.itag || `v_${v.quality}`))}`,
-        itag: String(v.itag || `v_${v.quality}`),
-        type: String(v.mimeType || 'video/mp4'),
-        container: String(v.format || 'mp4').toLowerCase(),
-        encoding: String(v.codec || ''),
-        qualityLabel: String(v.quality || ''),
-        resolution: String(v.quality || ''),
-        fps: typeof v.fps === 'number' ? v.fps : undefined,
-      })),
+      .map((v: any) => {
+        const rawUrl = String(v.url);
+        return {
+          bitrate: String(v.bitrate || '0'),
+          url: rawUrl,
+          proxyUrl: `/latest_version?id=${encodeURIComponent(videoId)}&itag=${encodeURIComponent(String(v.itag || `v_${v.quality}`))}&src=${encodeURIComponent(rawUrl)}`,
+          itag: String(v.itag || `v_${v.quality}`),
+          type: String(v.mimeType || 'video/mp4'),
+          container: String(v.format || 'mp4').toLowerCase(),
+          encoding: String(v.codec || ''),
+          qualityLabel: String(v.quality || ''),
+          resolution: String(v.quality || ''),
+          fps: typeof v.fps === 'number' ? v.fps : undefined,
+        };
+      }),
     ...aList
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       .filter((a: any) => a.url)
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      .map((a: any) => ({
-        bitrate: String(a.bitrate || '0'),
-        url: String(a.url),
-        proxyUrl: `/latest_version?id=${encodeURIComponent(videoId)}&itag=${encodeURIComponent(String(a.itag || `a_${a.bitrate}`))}`,
-        itag: String(a.itag || `a_${a.bitrate}`),
-        type: String(a.mimeType || 'audio/mp4'),
-        container: String(a.format || 'm4a').toLowerCase(),
-        encoding: String(a.codec || 'opus'),
-        qualityLabel: String(a.quality || 'Audio'),
-        resolution: '',
-        audioQuality: String(a.quality || 'AUDIO_QUALITY_MEDIUM'),
-      })),
+      .map((a: any) => {
+        const rawUrl = String(a.url);
+        return {
+          bitrate: String(a.bitrate || '0'),
+          url: rawUrl,
+          proxyUrl: `/latest_version?id=${encodeURIComponent(videoId)}&itag=${encodeURIComponent(String(a.itag || `a_${a.bitrate}`))}&src=${encodeURIComponent(rawUrl)}`,
+          itag: String(a.itag || `a_${a.bitrate}`),
+          type: String(a.mimeType || 'audio/mp4'),
+          container: String(a.format || 'm4a').toLowerCase(),
+          encoding: String(a.codec || 'opus'),
+          qualityLabel: String(a.quality || 'Audio'),
+          resolution: '',
+          audioQuality: String(a.quality || 'AUDIO_QUALITY_MEDIUM'),
+        };
+      }),
   ];
 
   const hlsProxyUrl = hlsUrl

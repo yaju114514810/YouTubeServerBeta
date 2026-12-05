@@ -38,6 +38,7 @@ import type {
   KuroEdgeShieldResponse,
   LiveServerCheckItem,
   LiveServersResponse,
+  MangaChapter,
   MangaDetail,
   MangaItem,
   MangaListResponse,
@@ -2637,6 +2638,20 @@ async function raceInvidiousVideoNode(videoId: string): Promise<Partial<VideoRes
   return fetchVideoViaExternalProxy(videoId);
 }
 
+async function withSoftTimeout<T>(promise: Promise<T>, ms: number, fallback: T): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<T>((resolve) => {
+        timer = setTimeout(() => resolve(fallback), ms);
+      }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
 async function extractDirectInnertubeStreams(
   yt: Innertube,
   videoId: string,
@@ -2646,12 +2661,12 @@ async function extractDirectInnertubeStreams(
   hlsManifestUrl?: string;
   source: string;
 } | null> {
-  const po = await getWebPoMinter().catch(() => null);
-  const pot = po ? await po.minter.mintAsWebsafeString(videoId).catch(() => '') : '';
+  const po = await withSoftTimeout(getWebPoMinter().catch(() => null), 1200, null);
+  const pot = po ? await withSoftTimeout(po.minter.mintAsWebsafeString(videoId).catch(() => ''), 800, '') : '';
 
   const clientOrder = yt.session.logged_in
-    ? (['TV', 'WEB', 'IOS', 'ANDROID', 'ANDROID_VR'] as const)
-    : (['WEB', 'IOS', 'TV', 'ANDROID_VR', 'ANDROID', 'MWEB'] as const);
+    ? (['TV', 'IOS', 'WEB', 'ANDROID_VR'] as const)
+    : (['IOS', 'WEB', 'ANDROID_VR', 'TV'] as const);
 
   let collectedAdaptive: AdaptiveFormat[] = [];
   let collectedFormats: FormatStream[] = [];
@@ -2660,7 +2675,12 @@ async function extractDirectInnertubeStreams(
 
   for (const client of clientOrder) {
     try {
-      const basic = await yt.getBasicInfo(videoId, { client });
+      const basic = await withSoftTimeout(
+        yt.getBasicInfo(videoId, { client }).catch(() => null),
+        2400,
+        null,
+      );
+      if (!basic) continue;
       const rawAdaptive = basic.streaming_data?.adaptive_formats || [];
       const rawMuxed = basic.streaming_data?.formats || [];
       const hlsUrl = String(basic.streaming_data?.hls_manifest_url || '');
@@ -2729,10 +2749,10 @@ async function extractDirectInnertubeStreams(
         collectedAdaptive = adaptiveFormats;
         collectedFormats = formatStreams;
         sourceClient = `innertube-${client.toLowerCase()}`;
+      } else if (collectedFormats.length === 0 && formatStreams.length > 0) {
+        collectedFormats = formatStreams;
       }
-      if (collectedAdaptive.length > 0 && collectedHls) break;
-      // Continue only through IOS if HLS manifest hasn't been gathered yet
-      if (collectedAdaptive.length > 0 && collectedFormats.length > 0 && client === 'IOS') {
+      if ((collectedAdaptive.length > 0 && collectedFormats.length > 0) || (collectedAdaptive.length > 0 && collectedHls)) {
         break;
       }
     } catch {
@@ -2947,13 +2967,13 @@ async function probeCompanionItags(videoId: string): Promise<{
   adaptiveFormats: AdaptiveFormat[];
   formatStreams: FormatStream[];
 }> {
-  const probeItags = ['18', '140', '251', '136', '298', '137', '299', '302', '303', '248', '247', '308', '315'];
+  const probeItags = ['18', '22', '140', '251', '136', '137', '248', '303', '315'];
   const results = await Promise.allSettled(
     probeItags.map(async (itag) => {
       const target = companionStreamUrl(videoId, itag);
       const r = await proxiedFetch(target, {
         headers: { 'User-Agent': ANUBIS_UA, Range: 'bytes=0-0' },
-        signal: AbortSignal.timeout(4500),
+        signal: AbortSignal.timeout(2200),
       });
       if (!r.ok) return null;
       const ct = (r.headers.get('content-type') || '').toLowerCase();
@@ -3008,7 +3028,7 @@ async function extractCompanionAndPoketubeStreams(videoId: string): Promise<Part
   const [pokeWatchRes, dashMpdRes, probeRes] = await Promise.allSettled([
     (async () => {
       const target = `${POKETUBE_BASE}/watch?v=${encodeURIComponent(videoId)}`;
-      const r = await fetchWithAnubis(target, { signal: AbortSignal.timeout(7000) });
+      const r = await fetchWithAnubis(target, { signal: AbortSignal.timeout(3400) });
       if (!r.ok) return null;
       const html = await r.text();
       if (html.includes('anubis_challenge')) return null;
@@ -3068,7 +3088,7 @@ async function extractCompanionAndPoketubeStreams(videoId: string): Promise<Part
     (async () => {
       const r = await proxiedFetch(`${COMPANION_BASES[0]}/api/manifest/dash/id/${encodeURIComponent(videoId)}`, {
         headers: { 'User-Agent': ANUBIS_UA },
-        signal: AbortSignal.timeout(4500),
+        signal: AbortSignal.timeout(2600),
       });
       if (!r.ok) return null;
       const xml = await r.text();
@@ -3421,19 +3441,19 @@ async function streamFastServer1Response(
 // Core Video Extractor (Companion+PokeTube + InnerTube + External Proxy + oEmbed)
 // ---------------------------------------------------------------------------
 async function fetchVideoFull(videoId: string): Promise<VideoResponse> {
-  const ytPromiseLocal = getYt().catch(() => null);
+  const ytPromiseLocal = withSoftTimeout(getYt().catch(() => null), 2800, null);
 
   const [infoResult, oembedResult, externalProxyResult, directStreamResult, companionResult, watchSnapshotResult] =
     await Promise.allSettled([
-      ytPromiseLocal.then((yt) => (yt ? yt.getInfo(videoId) : null)),
+      withSoftTimeout(ytPromiseLocal.then((yt) => (yt ? yt.getInfo(videoId).catch(() => null) : null)), 3200, null),
       proxiedFetch(
         `https://www.youtube.com/oembed?url=https://www.youtube.com/watch?v=${encodeURIComponent(videoId)}&format=json`,
-        { headers: { 'User-Agent': PRIVACY_USER_AGENTS[0] }, signal: AbortSignal.timeout(2600) },
+        { headers: { 'User-Agent': PRIVACY_USER_AGENTS[0] }, signal: AbortSignal.timeout(2000) },
       ).then((r) => (r.ok ? r.json() : null)),
-      fetchVideoViaExternalProxy(videoId),
-      ytPromiseLocal.then((yt) => (yt ? extractDirectInnertubeStreams(yt, videoId) : null)),
-      extractCompanionAndPoketubeStreams(videoId),
-      extractWatchPageSnapshot(videoId),
+      withSoftTimeout(fetchVideoViaExternalProxy(videoId), 3200, null),
+      withSoftTimeout(ytPromiseLocal.then((yt) => (yt ? extractDirectInnertubeStreams(yt, videoId) : null)), 3600, null),
+      withSoftTimeout(extractCompanionAndPoketubeStreams(videoId), 3600, null),
+      withSoftTimeout(extractWatchPageSnapshot(videoId), 3200, { related: [] }),
     ]);
 
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -3547,7 +3567,7 @@ async function fetchVideoFull(videoId: string): Promise<VideoResponse> {
       (author && author !== 'YouTube Creator' ? author : '4K HDR Japan');
     const yt = await ytPromiseLocal;
     const relSearch = yt
-      ? await yt.search(fallbackQuery, { type: 'video', prioritize: 'relevance' }).catch(() => null)
+      ? await withSoftTimeout(yt.search(fallbackQuery, { type: 'video', prioritize: 'relevance' }).catch(() => null), 2000, null)
       : null;
     for (const v of relSearch?.videos || []) {
       const mapped = mapRawVideoItem(v);
@@ -3566,7 +3586,7 @@ async function fetchVideoFull(videoId: string): Promise<VideoResponse> {
       if (recommendedVideos.length >= 24) break;
     }
     if (recommendedVideos.length < 10) {
-      const proxyRel = await searchViaExternalProxy(fallbackQuery, 'video', 'relevance');
+      const proxyRel = await withSoftTimeout(searchViaExternalProxy(fallbackQuery, 'video', 'relevance').catch(() => []), 2000, []);
       for (const mapped of proxyRel) {
         pushRec({
           videoId: mapped.videoId,
@@ -3587,7 +3607,7 @@ async function fetchVideoFull(videoId: string): Promise<VideoResponse> {
   let lengthSeconds = Number(info?.basic_info?.duration || raceData?.lengthSeconds || 0);
   if (!lengthSeconds && title) {
     const yt = await ytPromiseLocal;
-    const searchLookup = yt ? await yt.search(videoId).catch(() => null) : null;
+    const searchLookup = yt ? await withSoftTimeout(yt.search(videoId).catch(() => null), 1600, null) : null;
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     const matched = searchLookup?.videos?.find((v: any) => v?.id === videoId);
     if (matched) {
@@ -3684,13 +3704,21 @@ async function fetchVideoFull(videoId: string): Promise<VideoResponse> {
       : undefined;
 
   const [mainThumb] = await Promise.all([
-    fetchThumbnailBase64(videoId, 'maxresdefault').catch(() => null),
-    hydrateBase64Thumbnails(recommendedVideos, 'mqdefault'),
+    withSoftTimeout(fetchThumbnailBase64(videoId, 'maxresdefault').catch(() => null), 1400, null),
+    withSoftTimeout(hydrateBase64Thumbnails(recommendedVideos.slice(0, 8), 'mqdefault').catch(() => {}), 1100, undefined),
   ]);
+  if (recommendedVideos.length > 8) {
+    hydrateBase64Thumbnails(recommendedVideos.slice(8), 'mqdefault').catch(() => {});
+  }
 
   if (hasDirectStreams) {
     const prewarmUrl = formatStreams[0]?.url || companionStreamUrl(videoId, '18');
-    prefetchChunksAhead(videoId, formatStreams[0]?.itag || '18', 0, 2, prewarmUrl);
+    prefetchChunksAhead(videoId, formatStreams[0]?.itag || '18', 0, 4, prewarmUrl);
+    const bestA = adaptiveFormats.find((f) => f.type.startsWith('audio/') && f.url);
+    const bestV = adaptiveFormats.find((f) => f.type.startsWith('video/') && /avc1/i.test(f.type + f.encoding) && f.url)
+      || adaptiveFormats.find((f) => f.type.startsWith('video/') && f.url);
+    if (bestA?.url) prefetchChunksAhead(videoId, bestA.itag, 0, 2, bestA.url);
+    if (bestV?.url) prefetchChunksAhead(videoId, bestV.itag, 0, 2, bestV.url);
   }
 
   return {
@@ -4046,7 +4074,7 @@ let rrCursor = 0;
 function pickOriginPortForPath(reqUrl: string): number[] {
   const pathLower = reqUrl.toLowerCase();
   if (pathLower.startsWith('/api/proxy')) {
-    const srvMatch = pathLower.match(/[?&](?:srv|server)=([1-3])/);
+    const srvMatch = pathLower.match(/[?&](?:srv|server|__proxy_srv)=([1-3])/);
     if (srvMatch) {
       const pinned = 3018 + Number(srvMatch[1]);
       return [pinned, ...PROXY_ORIGIN_PORTS.filter((p) => p !== pinned)];
@@ -4995,18 +5023,31 @@ async function startServer(): Promise<void> {
     }
   });
 
-  // 11. GET /latest_version (Ultra-fast RAM-cached Range stream proxy with upstream failover)
+  // 11. GET /latest_version (Ultra-fast RAM-cached Range stream proxy with upstream failover + optional safe ?src=)
   app.get('/latest_version', async (req, res) => {
     const id = String(req.query.id || '').trim();
     const itag = String(req.query.itag || '18').trim();
+    const rawSrc = String(req.query.src || '').trim();
     if (!/^[a-zA-Z0-9_-]{6,20}$/.test(id) || !itag) {
       res.status(400).json({ error: 'Missing or invalid id or itag parameter' });
       return;
     }
 
+    let safeQuerySrc = '';
+    if (rawSrc) {
+      try {
+        const parsedSrc = new URL(rawSrc);
+        if (parsedSrc.protocol === 'https:' && !isPrivateOrLocalHostname(parsedSrc.hostname)) {
+          safeQuerySrc = parsedSrc.toString();
+        }
+      } catch {
+        // ignore invalid src
+      }
+    }
+
     const cached = cacheGet<{ url: string; type: string }>(`stream:${id}:${itag}`);
-    const targetUrl = cached.data?.url || companionStreamUrl(id, itag);
-    if (!cached.hit) ensureVideoCached(id, false).catch(() => {});
+    const targetUrl = cached.data?.url || safeQuerySrc || companionStreamUrl(id, itag);
+    if (!cached.hit && !safeQuerySrc) ensureVideoCached(id, false).catch(() => {});
 
     try {
       await streamFastServer1Response(id, itag, targetUrl, req, res);
@@ -8180,104 +8221,232 @@ async function startServer(): Promise<void> {
     return true;
   }
 
-  async function fetchDanbooruR18Artworks(query: string, page = 1): Promise<PixivIllustItem[]> {
+  const R18_SAFETY_NEGATIVES = '-loli -shota -toddler -underage -child';
+
+  async function resolveBooruSearchTag(query: string): Promise<string> {
     const jpTagMap: Record<string, string> = {
       miku: 'hatsune_miku',
       '初音ミク': 'hatsune_miku',
       'ミク': 'hatsune_miku',
       '東方': 'touhou',
       reimu: 'hakurei_reimu',
+      '霊夢': 'hakurei_reimu',
       marisa: 'kirisame_marisa',
+      '魔理沙': 'kirisame_marisa',
       'ブルアカ': 'blue_archive',
       'ブルーアーカイブ': 'blue_archive',
       '原神': 'genshin_impact',
       fgo: 'fate/grand_order',
-      FGO: 'fate/grand_order',
+      'フェイト': 'fate/grand_order',
       rem: 'rem_(re:zero)',
+      'レム': 'rem_(re:zero)',
       'オリジナル': 'original',
       '風景': 'scenery',
+      'イラスト': '1girl',
       '少女': '1girl',
+      'お姉さん': 'mature_female',
+      '人妻': 'milf',
+      '巨乳': 'large_breasts',
+      '美少女': '1girl',
       'ホロライブ': 'hololive',
       hololive: 'hololive',
+      'にじさんじ': 'nijisanji',
+      'ウマ娘': 'umamusume',
+      'アズレン': 'azur_lane',
+      'アズールレーン': 'azur_lane',
+      '艦これ': 'kantai_collection',
+      '崩壊スターレイル': 'honkai:_star_rail',
+      'スタレ': 'honkai:_star_rail',
+      'ゼンゼロ': 'zenless_zone_zero',
+      'ニケ': 'goddess_of_victory:_nikke',
+      'ぼっち': 'bocchi_the_rock!',
+      'フリーレン': 'sousou_no_frieren',
+      '推しの子': 'oshi_no_ko',
+      'リゼロ': 're:zero_kara_hajimeru_isekai_seikatsu',
+      'チェンソーマン': 'chainsaw_man',
+      'ワンピース': 'one_piece',
+      'ナルト': 'naruto',
+      'エヴァ': 'neon_genesis_evangelion',
+      'メイドラゴン': 'kobayashi-san_chi_no_maid_dragon',
+      '水着': 'swimsuit',
+      'メイド': 'maid',
+      '制服': 'school_uniform',
+      'バニー': 'bunny_girl',
+      '狐耳': 'fox_girl',
+      '猫耳': 'cat_girl',
+      r18: 'rating:explicit',
+      'ranking': 'order:rank',
     };
     const trimmed = query.trim();
+    if (!trimmed) return '';
     const mapped = jpTagMap[trimmed] || jpTagMap[trimmed.toLowerCase()];
-    let tagPart = mapped || (/[^\x00-\x7f]/.test(trimmed) ? '' : trimmed.replace(/\s+/g, '_'));
-    tagPart = tagPart.replace(/[^a-zA-Z0-9_()/~:-]/g, '');
+    if (mapped) return mapped;
 
-    const queryDanbooru = async (tagsStr: string) => {
-      const url = `https://danbooru.donmai.us/posts.json?tags=${encodeURIComponent(tagsStr)}&limit=28&page=${Math.max(1, page)}`;
-      const r = await proxiedFetch(url, {
-        headers: {
-          'User-Agent': 'SushiTubeViewer/1.0 (+https://sushitube.local)',
-          Accept: 'application/json',
-        },
-        signal: AbortSignal.timeout(6500),
-      });
-      if (!r.ok) return [];
-      const json = (await r.json()) as unknown;
-      return Array.isArray(json) ? json : [];
+    if (/[^\x00-\x7f]/.test(trimmed)) {
+      const tr = await translateWithGoogleTranslate(trimmed, 'en').catch(() => '');
+      const cleanEn = tr
+        .toLowerCase()
+        .replace(/[^a-z0-9\s_-]/g, ' ')
+        .trim()
+        .split(/\s+/)
+        .filter((w) => w && !['the', 'a', 'an', 'of'].includes(w))
+        .slice(0, 2)
+        .join('_');
+      return cleanEn;
+    }
+    return trimmed.toLowerCase().replace(/\s+/g, '_').replace(/[^a-z0-9_()/~:-]/g, '');
+  }
+
+  async function fetchBooruR18Artworks(query: string, page = 1): Promise<PixivIllustItem[]> {
+    const tagPart = await resolveBooruSearchTag(query);
+
+    const queryDanbooru = async (tagsStr: string): Promise<PixivIllustItem[]> => {
+      try {
+        const url = `https://danbooru.donmai.us/posts.json?tags=${encodeURIComponent(tagsStr)}&limit=24&page=${Math.max(1, page)}`;
+        const r = await proxiedFetch(url, {
+          headers: {
+            'User-Agent': 'SushiTubeViewer/1.0 (+https://sushitube.local)',
+            Accept: 'application/json',
+          },
+          signal: AbortSignal.timeout(5500),
+        });
+        if (!r.ok) return [];
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        const arr = (await r.json()) as any[];
+        if (!Array.isArray(arr)) return [];
+        const list: PixivIllustItem[] = [];
+        for (const p of arr) {
+          const candPreview = String(p?.preview_file_url || '');
+          const candLarge = String(p?.large_file_url || '');
+          const candOrig = String(p?.file_url || '');
+          const thumbRaw = isRenderableImageUrl(candPreview)
+            ? candPreview
+            : isRenderableImageUrl(candLarge)
+              ? candLarge
+              : isRenderableImageUrl(candOrig)
+                ? candOrig
+                : '';
+          const largeRaw = isRenderableImageUrl(candLarge) ? candLarge : isRenderableImageUrl(candOrig) ? candOrig : thumbRaw;
+          const origRaw = isRenderableImageUrl(candOrig) ? candOrig : largeRaw;
+          if (!thumbRaw || !largeRaw) continue;
+          const tags = String(p?.tag_string_general || p?.tag_string || '').split(/\s+/).filter(Boolean).slice(0, 8);
+          list.push({
+            id: `db_${p.id}`,
+            title: decodeHtmlEntitiesDeep(String(p?.tag_string_character || p?.tag_string_copyright || tags[0] || `Artwork #${p.id}`).replace(/_/g, ' ')),
+            userId: String(p?.uploader_id || 'danbooru'),
+            userName: decodeHtmlEntitiesDeep(String(p?.tag_string_artist || 'Artist').replace(/_/g, ' ')),
+            thumbUrl: proxyPixivImgUrl(thumbRaw),
+            regularUrl: proxyPixivImgUrl(largeRaw),
+            originalUrl: proxyPixivImgUrl(origRaw),
+            width: Number(p?.image_width || 800),
+            height: Number(p?.image_height || 1000),
+            pageCount: 1,
+            isR18: true,
+            xRestrict: 1,
+            tags,
+            bookmarkCount: typeof p?.fav_count === 'number' ? p.fav_count : undefined,
+            createDate: formatCleanDateLabel(p?.created_at),
+            sourceKind: 'danbooru-pixiv',
+          });
+        }
+        return list;
+      } catch {
+        return [];
+      }
     };
 
-    const primaryTags = tagPart && tagPart !== 'order:rank'
-      ? `${tagPart} rating:explicit -filetype:mp4 -filetype:zip`
-      : tagPart === 'order:rank'
-        ? 'order:rank rating:explicit -filetype:mp4 -filetype:zip'
-        : 'rating:explicit -filetype:mp4 -filetype:zip';
-    let arr = await queryDanbooru(primaryTags);
-    if (arr.length === 0 && tagPart && tagPart !== 'order:rank') {
-      arr = await queryDanbooru(`*${tagPart}* rating:explicit`);
-    }
-    if (arr.length === 0) {
-      arr = await queryDanbooru('order:rank rating:explicit');
-    }
-    if (!Array.isArray(arr)) return [];
-    const out: PixivIllustItem[] = [];
-    for (const p of arr) {
-      const candPreview = String(p?.preview_file_url || '');
-      const candLarge = String(p?.large_file_url || '');
-      const candOrig = String(p?.file_url || '');
-      const thumbRaw = isRenderableImageUrl(candPreview)
-        ? candPreview
-        : isRenderableImageUrl(candLarge)
-          ? candLarge
-          : isRenderableImageUrl(candOrig)
-            ? candOrig
-            : '';
-      const largeRaw = isRenderableImageUrl(candLarge)
-        ? candLarge
-        : isRenderableImageUrl(candOrig)
-          ? candOrig
-          : thumbRaw;
-      const origRaw = isRenderableImageUrl(candOrig) ? candOrig : largeRaw;
-      if (!thumbRaw || !largeRaw) continue;
+    const queryYandere = async (tagsStr: string): Promise<PixivIllustItem[]> => {
+      try {
+        const url = `https://yande.re/post.json?tags=${encodeURIComponent(tagsStr)}&limit=24&page=${Math.max(1, page)}`;
+        const r = await proxiedFetch(url, {
+          headers: {
+            'User-Agent': PRIVACY_USER_AGENTS[0],
+            Accept: 'application/json',
+          },
+          signal: AbortSignal.timeout(5500),
+        });
+        if (!r.ok) return [];
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        const arr = (await r.json()) as any[];
+        if (!Array.isArray(arr)) return [];
+        const list: PixivIllustItem[] = [];
+        for (const p of arr) {
+          const candPrev = String(p?.preview_url || '');
+          const candSample = String(p?.sample_url || p?.jpeg_url || '');
+          const candFile = String(p?.file_url || '');
+          const thumbRaw = isRenderableImageUrl(candPrev) ? candPrev : isRenderableImageUrl(candSample) ? candSample : '';
+          const largeRaw = isRenderableImageUrl(candSample) ? candSample : isRenderableImageUrl(candFile) ? candFile : thumbRaw;
+          const origRaw = isRenderableImageUrl(candFile) ? candFile : largeRaw;
+          if (!thumbRaw || !largeRaw) continue;
+          const tags = String(p?.tags || '').split(/\s+/).filter(Boolean).slice(0, 8);
+          if (tags.some((t) => /^(loli|shota|toddler|child)$/i.test(t))) continue;
+          list.push({
+            id: `yr_${p.id}`,
+            title: decodeHtmlEntitiesDeep(String(tags[0] || `Artwork #${p.id}`).replace(/_/g, ' ')),
+            userId: String(p?.creator_id || 'yandere'),
+            userName: decodeHtmlEntitiesDeep(String(p?.author || 'Artist').replace(/_/g, ' ')),
+            thumbUrl: proxyPixivImgUrl(thumbRaw),
+            regularUrl: proxyPixivImgUrl(largeRaw),
+            originalUrl: proxyPixivImgUrl(origRaw),
+            width: Number(p?.width || 800),
+            height: Number(p?.height || 1000),
+            pageCount: 1,
+            isR18: true,
+            xRestrict: 1,
+            tags,
+            bookmarkCount: typeof p?.score === 'number' ? p.score : undefined,
+            createDate: p?.created_at ? formatCleanDateLabel(undefined, Number(p.created_at)) : undefined,
+            sourceKind: 'yandere-r18',
+          });
+        }
+        return list;
+      } catch {
+        return [];
+      }
+    };
 
-      // Always keep db_<id> unless Pixiv official Cookie is configured so clicking never hits unauthenticated Pixiv "?" R-18 gate
-      const pid = streamConfig.pixivCookie && p?.pixiv_id ? String(p.pixiv_id) : `db_${p.id}`;
-      const tags = String(p?.tag_string_general || p?.tag_string || '')
-        .split(/\s+/)
-        .filter(Boolean)
-        .slice(0, 8);
-      out.push({
-        id: pid,
-        title: decodeHtmlEntitiesDeep(String(p?.tag_string_character || p?.tag_string_copyright || tags[0] || `Artwork #${p.id}`).replace(/_/g, ' ')),
-        userId: String(p?.uploader_id || 'danbooru'),
-        userName: decodeHtmlEntitiesDeep(String(p?.tag_string_artist || 'Artist').replace(/_/g, ' ')),
-        thumbUrl: proxyPixivImgUrl(thumbRaw),
-        regularUrl: proxyPixivImgUrl(largeRaw),
-        originalUrl: proxyPixivImgUrl(origRaw),
-        width: Number(p?.image_width || 800),
-        height: Number(p?.image_height || 1000),
-        pageCount: 1,
-        isR18: true,
-        xRestrict: 1,
-        tags,
-        bookmarkCount: typeof p?.fav_count === 'number' ? p.fav_count : undefined,
-        createDate: formatCleanDateLabel(p?.created_at),
-        sourceKind: 'danbooru-pixiv',
-      });
+    const danQuery = tagPart && tagPart !== 'order:rank' && tagPart !== 'rating:explicit'
+      ? `${tagPart} rating:explicit -filetype:mp4 -filetype:zip ${R18_SAFETY_NEGATIVES}`
+      : `order:rank rating:explicit -filetype:mp4 -filetype:zip ${R18_SAFETY_NEGATIVES}`;
+    const yandereQuery = tagPart && tagPart !== 'order:rank' && tagPart !== 'rating:explicit'
+      ? `${tagPart} rating:e ${R18_SAFETY_NEGATIVES}`
+      : `order:score rating:e ${R18_SAFETY_NEGATIVES}`;
+
+    const [dbRes, yrRes] = await Promise.all([queryDanbooru(danQuery), queryYandere(yandereQuery)]);
+    let merged = [...dbRes, ...yrRes];
+
+    if (merged.length === 0 && tagPart && tagPart !== 'order:rank') {
+      const [dbWild, yrFallback] = await Promise.all([
+        queryDanbooru(`*${tagPart}* rating:explicit ${R18_SAFETY_NEGATIVES}`),
+        queryYandere(`order:score rating:e ${R18_SAFETY_NEGATIVES}`),
+      ]);
+      merged = [...dbWild, ...yrFallback];
     }
-    return out;
+    if (merged.length === 0) {
+      const [dbRank, yrRank] = await Promise.all([
+        queryDanbooru(`order:rank rating:explicit ${R18_SAFETY_NEGATIVES}`),
+        queryYandere(`order:score rating:e ${R18_SAFETY_NEGATIVES}`),
+      ]);
+      merged = [...dbRank, ...yrRank];
+    }
+
+    // Interleave cleanly so diverse proxy-safe R-18 works appear immediately
+    const interleaved: PixivIllustItem[] = [];
+    const seen = new Set<string>();
+    const dbOnly = merged.filter((x) => x.id.startsWith('db_'));
+    const yrOnly = merged.filter((x) => x.id.startsWith('yr_'));
+    const maxN = Math.max(dbOnly.length, yrOnly.length);
+    for (let i = 0; i < maxN; i++) {
+      if (dbOnly[i] && !seen.has(dbOnly[i].id)) {
+        seen.add(dbOnly[i].id);
+        interleaved.push(dbOnly[i]);
+      }
+      if (yrOnly[i] && !seen.has(yrOnly[i].id)) {
+        seen.add(yrOnly[i].id);
+        interleaved.push(yrOnly[i]);
+      }
+    }
+    return interleaved.slice(0, 36);
   }
 
   async function fetchBooruByPixivId(pixivId: string): Promise<PixivIllustDetail | null> {
@@ -8350,12 +8519,12 @@ async function startServer(): Promise<void> {
     }
     let parsed: URL;
     try {
-      parsed = new URL(rawUrl);
+      parsed = await assertSafeExternalUrl(rawUrl);
     } catch {
       res.status(400).end();
       return;
     }
-    const allowedSuffixes = ['pximg.net', 'donmai.us', 'pixiv.net', 'gelbooru.com', 'yande.re'];
+    const allowedSuffixes = ['pximg.net', 'donmai.us', 'pixiv.net', 'gelbooru.com', 'yande.re', 'safebooru.org'];
     const hostOk =
       parsed.protocol === 'https:' &&
       !isPrivateOrLocalHostname(parsed.hostname) &&
@@ -8365,7 +8534,7 @@ async function startServer(): Promise<void> {
       return;
     }
 
-    const cacheKey = `pximg:v2:${crypto.createHash('sha1').update(rawUrl).digest('hex').slice(0, 16)}`;
+    const cacheKey = `pximg:v3:${crypto.createHash('sha1').update(rawUrl).digest('hex').slice(0, 16)}`;
     const cached = cacheGet<{ buf: Buffer; ct: string }>(cacheKey);
     if (cached.hit && cached.data) {
       res.setHeader('Content-Type', cached.data.ct);
@@ -8375,40 +8544,41 @@ async function startServer(): Promise<void> {
       return;
     }
 
-    try {
-      const upstream = await proxiedFetch(rawUrl, {
-        headers: {
-          'User-Agent': PRIVACY_USER_AGENTS[0],
-          Referer: parsed.hostname.includes('donmai')
-            ? 'https://danbooru.donmai.us/'
-            : parsed.hostname.includes('gelbooru')
-              ? 'https://gelbooru.com/'
-              : 'https://www.pixiv.net/',
-          Accept: 'image/avif,image/webp,image/apng,image/*,*/*;q=0.8',
-        },
-        signal: AbortSignal.timeout(8000),
-      });
-      if (!upstream.ok || /limit_r18|limit_unknown/i.test(upstream.url || '')) {
-        res.status(404).end();
+    const refForHost = parsed.hostname.includes('donmai')
+      ? 'https://danbooru.donmai.us/'
+      : parsed.hostname.includes('yande.re')
+        ? 'https://yande.re/'
+        : parsed.hostname.includes('gelbooru')
+          ? 'https://gelbooru.com/'
+          : 'https://www.pixiv.net/';
+
+    for (const ua of [PRIVACY_USER_AGENTS[0], 'SushiTubeViewer/1.0']) {
+      try {
+        const upstream = await proxiedFetch(parsed.toString(), {
+          headers: {
+            'User-Agent': ua,
+            Referer: refForHost,
+            Accept: 'image/avif,image/webp,image/apng,image/*,*/*;q=0.8',
+          },
+          signal: AbortSignal.timeout(8000),
+        });
+        if (!upstream.ok || /limit_r18|limit_unknown/i.test(upstream.url || '')) {
+          continue;
+        }
+        const ct = (upstream.headers.get('content-type') || 'image/jpeg').toLowerCase();
+        if (!ct.startsWith('image/')) continue;
+        const buf = Buffer.from(await upstream.arrayBuffer());
+        if (buf.length < 256) continue;
+        cacheSet(cacheKey, { buf, ct }, 1_800_000, 'pixiv-img-proxy');
+        res.setHeader('Content-Type', ct);
+        res.setHeader('Cache-Control', 'public, max-age=86400');
+        res.send(buf);
         return;
+      } catch {
+        // retry next UA
       }
-      const ct = (upstream.headers.get('content-type') || 'image/jpeg').toLowerCase();
-      if (!ct.startsWith('image/')) {
-        res.status(404).end();
-        return;
-      }
-      const buf = Buffer.from(await upstream.arrayBuffer());
-      if (buf.length < 128) {
-        res.status(404).end();
-        return;
-      }
-      cacheSet(cacheKey, { buf, ct }, 1_800_000, 'pixiv-img-proxy');
-      res.setHeader('Content-Type', ct);
-      res.setHeader('Cache-Control', 'public, max-age=86400');
-      res.send(buf);
-    } catch {
-      res.status(502).end();
     }
+    res.status(404).end();
   });
 
   app.get('/api/pixiv/search', async (req, res) => {
@@ -8416,7 +8586,7 @@ async function startServer(): Promise<void> {
     const modeRaw = String(req.query.mode || 'safe').toLowerCase();
     const mode: PixivAgeMode = modeRaw === 'r18' || modeRaw === 'all' ? modeRaw : 'safe';
     const page = Math.max(1, Number(req.query.page || 1) || 1);
-    const cacheKey = `pixiv:search:${q.toLowerCase()}:${mode}:${page}:${Boolean(streamConfig.pixivCookie)}`;
+    const cacheKey = `pixiv:search:v2:${q.toLowerCase()}:${mode}:${page}:${Boolean(streamConfig.pixivCookie)}`;
 
     const cached = cacheGet<PixivSearchResponse>(cacheKey);
     if (cached.hit && !cached.stale && cached.data) {
@@ -8431,16 +8601,18 @@ async function startServer(): Promise<void> {
       if (mode !== 'r18' || streamConfig.pixivCookie) {
         const pixMode = mode === 'r18' && streamConfig.pixivCookie ? 'r18' : mode === 'safe' ? 'safe' : 'all';
         const url = `https://www.pixiv.net/ajax/search/artworks/${encodeURIComponent(q)}?word=${encodeURIComponent(q)}&order=date_d&mode=${pixMode}&p=${page}&s_mode=s_tag&type=all&lang=ja`;
-        const r = await proxiedFetch(url, { headers: buildPixivHeaders(), signal: AbortSignal.timeout(6500) });
-        if (r.ok) {
+        const r = await proxiedFetch(url, { headers: buildPixivHeaders(), signal: AbortSignal.timeout(6500) }).catch(() => null);
+        if (r?.ok) {
           // eslint-disable-next-line @typescript-eslint/no-explicit-any
           const json = (await r.json()) as any;
           // eslint-disable-next-line @typescript-eslint/no-explicit-any
           const dataList: any[] = json?.body?.illustManga?.data || [];
           for (const it of dataList) {
             if (!it?.id || it?.isAdContainer) continue;
-            const thumb = String(it.url || '');
-            const proxiedThumb = proxyPixivImgUrl(thumb);
+            const rawUrl = String(it.url || '');
+            if (/limit_r18|limit_unknown|common\/images\/limit_/i.test(rawUrl)) continue;
+            const proxiedThumb = proxyPixivImgUrl(rawUrl);
+            if (!proxiedThumb) continue;
             items.push({
               id: String(it.id),
               title: decodeHtmlEntitiesDeep(String(it.title || '無題')),
@@ -8462,12 +8634,12 @@ async function startServer(): Promise<void> {
         }
       }
 
-      if ((mode === 'r18' && !streamConfig.pixivCookie) || (mode === 'all' && !items.some((i) => i.isR18))) {
-        const r18Items = await fetchDanbooruR18Artworks(q, page).catch(() => []);
+      if ((mode === 'r18' && items.length === 0) || (mode === 'all' && !items.some((i) => i.isR18))) {
+        const r18Items = await fetchBooruR18Artworks(q, page).catch(() => []);
         if (mode === 'r18') {
           items.splice(0, items.length, ...r18Items);
         } else {
-          items.push(...r18Items.slice(0, 12));
+          items.push(...r18Items.slice(0, 14));
         }
       }
 
@@ -8478,11 +8650,13 @@ async function startServer(): Promise<void> {
         page,
         authenticated: Boolean(streamConfig.pixivCookie),
         sourceNote: streamConfig.pixivCookie
-          ? 'Pixiv公式認証Cookie適用中'
-          : '公開プロキシ検索 (Cookie設定で公式R-18ランキング直結)',
+          ? 'Pixiv公式プロキシ + 高互換マルチソース'
+          : 'サーバー画像プロキシ経由 (R-18はDanbooru+yande.reマルチプロキシ自動取得)',
         items,
       };
-      cacheSet(cacheKey, payload, 120_000, 'pixiv-search');
+      if (items.length > 0) {
+        cacheSet(cacheKey, payload, 120_000, 'pixiv-search');
+      }
       res.setHeader('X-Cache', 'MISS');
       res.json(payload);
     } catch (err) {
@@ -8494,7 +8668,7 @@ async function startServer(): Promise<void> {
     const modeRaw = String(req.query.mode || 'safe').toLowerCase();
     const mode: PixivAgeMode = modeRaw === 'r18' || modeRaw === 'all' ? modeRaw : 'safe';
     const page = Math.max(1, Number(req.query.page || 1) || 1);
-    const cacheKey = `pixiv:ranking:${mode}:${page}:${Boolean(streamConfig.pixivCookie)}`;
+    const cacheKey = `pixiv:ranking:v2:${mode}:${page}:${Boolean(streamConfig.pixivCookie)}`;
 
     const cached = cacheGet<PixivSearchResponse>(cacheKey);
     if (cached.hit && !cached.stale && cached.data) {
@@ -8510,14 +8684,17 @@ async function startServer(): Promise<void> {
         const r = await proxiedFetch(`https://www.pixiv.net/ranking.php?mode=${pixRankMode}&format=json&p=${page}`, {
           headers: buildPixivHeaders(),
           signal: AbortSignal.timeout(6500),
-        });
-        if (r.ok) {
+        }).catch(() => null);
+        if (r?.ok) {
           // eslint-disable-next-line @typescript-eslint/no-explicit-any
           const json = (await r.json()) as any;
           // eslint-disable-next-line @typescript-eslint/no-explicit-any
           for (const c of (Array.isArray(json?.contents) ? json.contents : []) as any[]) {
             if (!c?.illust_id) continue;
-            const proxiedThumb = proxyPixivImgUrl(String(c.url || ''));
+            const rawUrl = String(c.url || '');
+            if (/limit_r18|limit_unknown|common\/images\/limit_/i.test(rawUrl)) continue;
+            const proxiedThumb = proxyPixivImgUrl(rawUrl);
+            if (!proxiedThumb) continue;
             const xr = pixRankMode.includes('r18') ? 1 : Number(c.illust_content_type?.sexual || 0);
             items.push({
               id: String(c.illust_id),
@@ -8540,12 +8717,12 @@ async function startServer(): Promise<void> {
         }
       }
 
-      if ((mode === 'r18' && !streamConfig.pixivCookie) || (mode === 'all' && !items.some((i) => i.isR18))) {
-        const r18Items = await fetchDanbooruR18Artworks('order:rank', page).catch(() => []);
+      if ((mode === 'r18' && items.length === 0) || (mode === 'all' && !items.some((i) => i.isR18))) {
+        const r18Items = await fetchBooruR18Artworks('order:rank', page).catch(() => []);
         if (mode === 'r18') {
           items.splice(0, items.length, ...r18Items);
         } else {
-          items.push(...r18Items.slice(0, 12));
+          items.push(...r18Items.slice(0, 14));
         }
       }
 
@@ -8556,11 +8733,13 @@ async function startServer(): Promise<void> {
         page,
         authenticated: Boolean(streamConfig.pixivCookie),
         sourceNote: streamConfig.pixivCookie
-          ? 'Pixiv公式認証Cookie適用中'
-          : '公開プロキシランキング (Cookie設定で公式R-18直結)',
+          ? 'Pixiv公式プロキシ + R-18直結中'
+          : 'サーバー画像プロキシ経由 (R-18はDanbooru+yande.reマルチプロキシで確実表示)',
         items,
       };
-      cacheSet(cacheKey, payload, 180_000, 'pixiv-ranking');
+      if (items.length > 0) {
+        cacheSet(cacheKey, payload, 180_000, 'pixiv-ranking');
+      }
       res.setHeader('X-Cache', 'MISS');
       res.json(payload);
     } catch (err) {
@@ -8575,7 +8754,7 @@ async function startServer(): Promise<void> {
       return;
     }
 
-    const cacheKey = `pixiv:illust:v3:${rawId}`;
+    const cacheKey = `pixiv:illust:v4:${rawId}`;
     const cached = cacheGet<{ ok: boolean; illust: PixivIllustDetail }>(cacheKey);
     if (cached.hit && !cached.stale && cached.data) {
       res.setHeader('X-Cache', 'HIT');
@@ -8584,6 +8763,69 @@ async function startServer(): Promise<void> {
     }
 
     try {
+      if (rawId.startsWith('yr_')) {
+        const postId = rawId.slice(3).replace(/\D/g, '');
+        const r = await proxiedFetch(`https://yande.re/post.json?tags=id:${encodeURIComponent(postId)}`, {
+          headers: { 'User-Agent': PRIVACY_USER_AGENTS[0], Accept: 'application/json' },
+          signal: AbortSignal.timeout(5000),
+        });
+        if (!r.ok) {
+          res.status(r.status).json({ error: '作品詳細を取得できませんでした' });
+          return;
+        }
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        const arr = (await r.json()) as any[];
+        const p = Array.isArray(arr) ? arr[0] : null;
+        if (!p) {
+          res.status(404).json({ error: '作品が見つかりませんでした' });
+          return;
+        }
+        const candPrev = String(p?.preview_url || '');
+        const candSample = String(p?.sample_url || p?.jpeg_url || '');
+        const candFile = String(p?.file_url || '');
+        const regRaw = isRenderableImageUrl(candSample) ? candSample : isRenderableImageUrl(candFile) ? candFile : candPrev;
+        const origRaw = isRenderableImageUrl(candFile) ? candFile : regRaw;
+        const thumbRaw = isRenderableImageUrl(candPrev) ? candPrev : regRaw;
+        const thumbProxied = proxyPixivImgUrl(thumbRaw);
+        const regProxied = proxyPixivImgUrl(regRaw);
+        const origProxied = proxyPixivImgUrl(origRaw);
+        const tags = String(p?.tags || '').split(/\s+/).filter(Boolean).slice(0, 16);
+        const detail: PixivIllustDetail = {
+          id: rawId,
+          title: decodeHtmlEntitiesDeep(String(tags[0] || `Artwork #${postId}`).replace(/_/g, ' ')),
+          description: decodeHtmlEntitiesDeep(String(p?.tags || '')),
+          userId: String(p?.creator_id || 'yandere'),
+          userName: decodeHtmlEntitiesDeep(String(p?.author || 'Artist').replace(/_/g, ' ')),
+          thumbUrl: thumbProxied,
+          regularUrl: regProxied,
+          originalUrl: origProxied,
+          width: Number(p?.width || 800),
+          height: Number(p?.height || 1000),
+          pageCount: 1,
+          isR18: p?.rating === 'e' || p?.rating === 'q',
+          xRestrict: p?.rating === 'e' || p?.rating === 'q' ? 1 : 0,
+          tags,
+          bookmarkCount: Number(p?.score || 0),
+          likeCount: Number(p?.score || 0),
+          commentCount: 0,
+          createDate: p?.created_at ? formatCleanDateLabel(undefined, Number(p.created_at)) : undefined,
+          sourceKind: 'yandere-r18',
+          pages: [{
+            pageIndex: 0,
+            thumbUrl: thumbProxied,
+            smallUrl: thumbProxied,
+            regularUrl: regProxied,
+            originalUrl: origProxied,
+            width: Number(p?.width || 800),
+            height: Number(p?.height || 1000),
+          }],
+        };
+        const outPayload = { ok: true, illust: detail };
+        cacheSet(cacheKey, outPayload, 600_000, 'yandere-detail');
+        res.json(outPayload);
+        return;
+      }
+
       if (rawId.startsWith('db_')) {
         const postId = rawId.slice(3).replace(/\D/g, '');
         const r = await proxiedFetch(`https://danbooru.donmai.us/posts/${encodeURIComponent(postId)}.json`, {
@@ -8875,7 +9117,17 @@ async function startServer(): Promise<void> {
     }
   }
 
-  async function resolveNiconicoWatch(videoId: string, serverNumber: 1 | 2 | 3 = 3): Promise<NiconicoWatchResponse> {
+  async function resolveNiconicoWatch(videoId: string, serverNumber: 1 | 2 | 3 = 3, forceRefresh = false): Promise<NiconicoWatchResponse & { _rawHlsUrl?: string; _sid?: string }> {
+    const cacheKey = `nico:watch:v2:${videoId}:${serverNumber}`;
+    if (!forceRefresh) {
+      const cached = cacheGet<NiconicoWatchResponse & { _rawHlsUrl?: string; _sid?: string }>(cacheKey);
+      if (cached.hit && !cached.stale && cached.data) {
+        const sess = cached.data._sid ? nicoHlsSessions.get(cached.data._sid) : undefined;
+        if (sess && sess.expiresAt > Date.now() + 15_000) {
+          return cached.data;
+        }
+      }
+    }
     const watchRes = await proxiedFetch(`https://www.nicovideo.jp/watch/${encodeURIComponent(videoId)}`, {
       headers: {
         'User-Agent': PRIVACY_USER_AGENTS[0],
@@ -9070,7 +9322,7 @@ async function startServer(): Promise<void> {
       bitRate: Number(v.bitRate || 0),
     }));
 
-    return {
+    const payload: NiconicoWatchResponse & { _rawHlsUrl?: string; _sid?: string } = {
       ok: true,
       video: videoItem,
       hlsProxyUrl,
@@ -9081,7 +9333,13 @@ async function startServer(): Promise<void> {
       remainingSeconds: Math.max(0, Math.floor((expireTimeMs - Date.now()) / 1000)),
       playable: Boolean(hlsProxyUrl),
       note: hlsProxyUrl ? undefined : 'この動画のDomand HLSプレイリストを取得できませんでした',
+      _rawHlsUrl: contentUrl || undefined,
+      _sid: sid,
     };
+    if (hlsProxyUrl) {
+      cacheSet(cacheKey, payload, 90_000, `nico-srv-${serverNumber}`);
+    }
+    return payload;
   }
 
   app.get('/api/niconico/thumbnail-proxy', async (req, res) => {
@@ -9250,45 +9508,15 @@ async function startServer(): Promise<void> {
     }
   });
 
-  app.get('/api/niconico/server/:serverNum/stream/:id', async (req, res) => {
-    const num = Number(req.params.serverNum) as 1 | 2 | 3;
-    const id = String(req.params.id || '').trim();
-    const inst = NICONICO_ORIGIN_INSTANCES.find((s) => s.serverNumber === num);
-    if (!inst) {
-      res.status(404).json({ error: 'Niconico server number must be 1 to 3' });
-      return;
-    }
-    if (!/^[a-z]{2}\d+$/i.test(id)) {
-      res.status(400).json({ error: 'Invalid Niconico video ID' });
-      return;
-    }
-    try {
-      const watchData = await resolveNiconicoWatch(id, num);
-      if (watchData.hlsProxyUrl) {
-        res.redirect(302, watchData.hlsProxyUrl);
-      } else {
-        res.status(404).json({ error: 'Niconico Domand stream unavailable' });
-      }
-    } catch (err) {
-      res.status(502).json({ error: err instanceof Error ? err.message : 'Niconico stream error' });
-    }
-  });
-
-  app.get('/api/niconico/hls-proxy', async (req, res) => {
-    const rawTarget = String(req.query.url || '').trim();
-    const sid = String(req.query.sid || '').trim();
-    if (!rawTarget) {
-      res.status(400).json({ error: 'url parameter required' });
-      return;
-    }
+  async function proxyNiconicoHlsTarget(rawTarget: string, sid: string, res: express.Response): Promise<void> {
     let targetUrl: URL;
     try {
-      targetUrl = new URL(rawTarget);
+      targetUrl = await assertSafeExternalUrl(rawTarget);
     } catch {
       res.status(400).json({ error: 'Invalid Niconico HLS URL' });
       return;
     }
-    const allowedNicoHosts = ['domand.nicovideo.jp', 'nicovideo.jp', 'nimg.jp'];
+    const allowedNicoHosts = ['domand.nicovideo.jp', 'nicovideo.jp', 'nimg.jp', 'dmc.nico', 'smilevideo.jp', 'akamaized.net'];
     const hostOk =
       targetUrl.protocol === 'https:' &&
       !isPrivateOrLocalHostname(targetUrl.hostname) &&
@@ -9357,15 +9585,60 @@ async function startServer(): Promise<void> {
         res.status(502).json({ error: err instanceof Error ? err.message : 'Niconico HLS proxy error' });
       }
     }
+  }
+
+  app.get('/api/niconico/server/:serverNum/stream/:id', async (req, res) => {
+    const num = Number(req.params.serverNum) as 1 | 2 | 3;
+    const id = String(req.params.id || '').trim();
+    const inst = NICONICO_ORIGIN_INSTANCES.find((s) => s.serverNumber === num);
+    if (!inst) {
+      res.status(404).json({ error: 'Niconico server number must be 1 to 3' });
+      return;
+    }
+    if (!/^[a-z]{2}\d+$/i.test(id)) {
+      res.status(400).json({ error: 'Invalid Niconico video ID' });
+      return;
+    }
+    try {
+      const watchData = await resolveNiconicoWatch(id, num, req.query.refresh === 'true');
+      res.setHeader('X-Upstream-Node', inst.id);
+      if (watchData._rawHlsUrl && watchData._sid) {
+        await proxyNiconicoHlsTarget(watchData._rawHlsUrl, watchData._sid, res);
+      } else if (watchData.hlsProxyUrl) {
+        res.redirect(302, watchData.hlsProxyUrl);
+      } else {
+        res.status(404).json({ error: 'Niconico Domand stream unavailable' });
+      }
+    } catch (err) {
+      res.status(502).json({ error: err instanceof Error ? err.message : 'Niconico stream error' });
+    }
+  });
+
+  app.get('/api/niconico/hls-proxy', async (req, res) => {
+    const rawTarget = String(req.query.url || '').trim();
+    const sid = String(req.query.sid || '').trim();
+    if (!rawTarget) {
+      res.status(400).json({ error: 'url parameter required' });
+      return;
+    }
+    await proxyNiconicoHlsTarget(rawTarget, sid, res);
   });
 
   // -------------------------------------------------------------------------
-  // 21. Ad-Free High-Speed Eromanga Reader API (Momonga / DoujinSmart / Itadou)
+  // 21. Ad-Free High-Speed Manga Reader API (Momonga / DoujinSmart / Itadou / 漫画Raw)
   // -------------------------------------------------------------------------
+  function normalizeMangaHttpUrl(rawUrl: string): string {
+    const trimmed = decodeHtmlEntitiesDeep(String(rawUrl || '').trim());
+    if (!trimmed) return '';
+    if (trimmed.startsWith('//')) return `https:${trimmed}`;
+    return trimmed;
+  }
+
   function proxyMangaImgUrl(rawUrl: string, referer?: string): string {
-    if (!rawUrl || !/^https?:\/\//i.test(rawUrl)) return '';
+    const normalized = normalizeMangaHttpUrl(rawUrl);
+    if (!normalized || !/^https?:\/\//i.test(normalized)) return '';
     const refParam = referer ? `&ref=${encodeURIComponent(referer)}` : '';
-    return `/api/manga/image-proxy?url=${encodeURIComponent(rawUrl)}${refParam}`;
+    return `/api/manga/image-proxy?url=${encodeURIComponent(normalized)}${refParam}`;
   }
 
   function parseMomongaListHtml(html: string): MangaItem[] {
@@ -9377,10 +9650,10 @@ async function startServer(): Promise<void> {
       const postUrl = m[1];
       const inner = m[2];
       if (seen.has(postUrl)) continue;
-      const imgMatch = inner.match(/<img[^>]+(?:data-src|src)="([^"]+)"/i);
+      const imgMatch = inner.match(/<img[^>]+(?:data-src|data-original|src)="([^"]+)"/i);
       const titleMatch = inner.match(/<span>([\s\S]*?)<\/span>/i) || inner.match(/alt="([^"]+)"/i);
       const timeMatch = inner.match(/<div class="post-list-time">([^<]+)<\/div>/i);
-      const imgRaw = imgMatch ? decodeHtmlEntitiesDeep(imgMatch[1]) : '';
+      const imgRaw = imgMatch ? normalizeMangaHttpUrl(imgMatch[1]) : '';
       const titleRaw = titleMatch ? decodeHtmlEntitiesDeep(titleMatch[1].replace(/<[^>]+>/g, '').trim()) : '';
       if (!imgRaw || !titleRaw) continue;
       seen.add(postUrl);
@@ -9508,8 +9781,113 @@ async function startServer(): Promise<void> {
     return items;
   }
 
+  async function fetchRawMangaList(query = '', page = 1): Promise<MangaItem[]> {
+    const safePage = Math.max(1, page);
+    const items: MangaItem[] = [];
+    const seen = new Set<string>();
+
+    // 1. Primary: rawkuma.net WordPress REST API (supports Japanese & English queries)
+    try {
+      const qs = new URLSearchParams({
+        per_page: '20',
+        page: String(safePage),
+        orderby: 'modified',
+        _embed: '1',
+      });
+      if (query) qs.set('search', query);
+      const apiResp = await proxiedFetch(`https://rawkuma.net/wp-json/wp/v2/manga?${qs.toString()}`, {
+        headers: { 'User-Agent': PRIVACY_USER_AGENTS[0], Accept: 'application/json', Referer: 'https://rawkuma.net/' },
+        signal: AbortSignal.timeout(7000),
+      });
+      if (apiResp.ok) {
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        const arr = (await apiResp.json()) as any[];
+        if (Array.isArray(arr)) {
+          for (const p of arr) {
+            const link = String(p?.link || '').trim();
+            const slug = String(p?.slug || p?.id || '').trim();
+            if (!link || !slug || seen.has(link)) continue;
+            const mediaCover =
+              p?._embedded?.['wp:featuredmedia']?.[0]?.source_url ||
+              p?._embedded?.['wp:featuredmedia']?.[0]?.media_details?.sizes?.medium?.source_url ||
+              '';
+            const title = decodeHtmlEntitiesDeep(String(p?.title?.rendered || slug).replace(/<[^>]+>/g, '').trim());
+            if (!title) continue;
+            seen.add(link);
+            items.push({
+              id: `rk_${p.id || slug}`,
+              source: 'raw',
+              sourceLabel: '漫画Raw',
+              title,
+              url: link,
+              coverUrl: mediaCover ? proxyMangaImgUrl(String(mediaCover), 'https://rawkuma.net/') : '',
+              tags: ['漫画Raw'],
+              dateLabel: formatCleanDateLabel(String(p?.modified || p?.date || '')) || '最新',
+            });
+          }
+        }
+      }
+    } catch {
+      // fall through to HTML scrape if needed
+    }
+
+    // 2. HTML scrape fallback on rawkuma.net homepage/archive (useful for page 1 latest releases)
+    if (items.length === 0 && !query) {
+      try {
+        const htmlUrl = safePage > 1 ? `https://rawkuma.net/manga/page/${safePage}/` : 'https://rawkuma.net/';
+        const r = await proxiedFetch(htmlUrl, {
+          headers: { 'User-Agent': PRIVACY_USER_AGENTS[0], Referer: 'https://rawkuma.net/' },
+          signal: AbortSignal.timeout(7000),
+        });
+        if (r.ok) {
+          const buf = Buffer.from(await r.arrayBuffer());
+          const { text: html } = decodeBufferTextSafe(buf, r.headers.get('content-type') || '');
+          const linkRe = /<a\b[^>]*href="(https:\/\/rawkuma\.net\/manga\/([^"\/]+)\/?)"[^>]*>([\s\S]*?)<\/a>/gi;
+          let m: RegExpExecArray | null;
+          while ((m = linkRe.exec(html)) !== null) {
+            const postUrl = m[1].endsWith('/') ? m[1] : `${m[1]}/`;
+            const slug = m[2];
+            if (seen.has(postUrl) || slug === 'page') continue;
+            const inner = m[3];
+            const imgMatch = inner.match(/<img[^>]+(?:data-src|data-lazy-src|src)="([^"]+)"/i);
+            const titleMatch = inner.match(/title="([^"]+)"/i) || inner.match(/alt="([^"]+)"/i);
+            const rawImg = imgMatch ? normalizeMangaHttpUrl(imgMatch[1]) : '';
+            const rawTitle = decodeHtmlEntitiesDeep(
+              (titleMatch?.[1] || inner.replace(/<[^>]+>/g, '').trim() || slug.replace(/-/g, ' ')).trim(),
+            );
+            if (!rawImg || !rawTitle) continue;
+            seen.add(postUrl);
+            items.push({
+              id: `rk_${slug}`,
+              source: 'raw',
+              sourceLabel: '漫画Raw',
+              title: rawTitle.slice(0, 140),
+              url: postUrl,
+              coverUrl: proxyMangaImgUrl(rawImg, 'https://rawkuma.net/'),
+              tags: ['漫画Raw'],
+              dateLabel: '最新',
+            });
+            if (items.length >= 24) break;
+          }
+        }
+      } catch {
+        // ignore
+      }
+    }
+
+    return items.slice(0, 24);
+  }
+
+  function sniffImageMime(buf: Buffer, fallback = 'image/jpeg'): string {
+    if (buf.length >= 3 && buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) return 'image/jpeg';
+    if (buf.length >= 4 && buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47) return 'image/png';
+    if (buf.length >= 12 && buf.subarray(0, 4).toString('ascii') === 'RIFF' && buf.subarray(8, 12).toString('ascii') === 'WEBP') return 'image/webp';
+    if (buf.length >= 6 && buf.subarray(0, 3).toString('ascii') === 'GIF') return 'image/gif';
+    return fallback;
+  }
+
   app.get('/api/manga/image-proxy', async (req, res) => {
-    const rawUrl = String(req.query.url || '').trim();
+    const rawUrl = normalizeMangaHttpUrl(String(req.query.url || '').trim());
     const customRef = String(req.query.ref || '').trim();
     if (!rawUrl) {
       res.status(400).end();
@@ -9522,14 +9900,23 @@ async function startServer(): Promise<void> {
       res.status(403).end();
       return;
     }
-    const allowedMangaHosts = ['momon-ga.com', 'momon-ga.me', 'ddd-smart.net', 'ita-do.com'];
+    const allowedMangaHosts = [
+      'momon-ga.com',
+      'momon-ga.me',
+      'ddd-smart.net',
+      'ita-do.com',
+      'rawkuma.net',
+      'cdn.rawkuma.com',
+      'rawkuma.com',
+      'wp.com',
+    ];
     const hostOk = allowedMangaHosts.some((d) => parsed.hostname === d || parsed.hostname.endsWith(`.${d}`));
     if (!hostOk) {
       res.status(403).json({ error: '許可されていない漫画画像ホストです' });
       return;
     }
 
-    const cacheKey = `mnga:${crypto.createHash('sha1').update(rawUrl).digest('hex').slice(0, 16)}`;
+    const cacheKey = `mnga:v2:${crypto.createHash('sha1').update(rawUrl).digest('hex').slice(0, 16)}`;
     const cached = cacheGet<{ buf: Buffer; ct: string }>(cacheKey);
     if (cached.hit && cached.data) {
       res.setHeader('Content-Type', cached.data.ct);
@@ -9545,10 +9932,12 @@ async function startServer(): Promise<void> {
         ? 'https://momon-ga.com/'
         : parsed.hostname.includes('ddd-smart')
           ? 'https://ddd-smart.net/'
-          : 'https://ita-do.com/';
+          : parsed.hostname.includes('rawkuma')
+            ? 'https://rawkuma.net/'
+            : 'https://ita-do.com/';
 
     try {
-      const upstream = await proxiedFetch(parsed.toString(), {
+      let upstream = await proxiedFetch(parsed.toString(), {
         headers: {
           'User-Agent': PRIVACY_USER_AGENTS[0],
           Referer: referer,
@@ -9556,16 +9945,29 @@ async function startServer(): Promise<void> {
         },
         signal: AbortSignal.timeout(9000),
       });
+      if (!upstream.ok && (upstream.status === 403 || upstream.status === 429 || upstream.status === 503)) {
+        upstream = await proxiedFetch(parsed.toString(), {
+          headers: {
+            'User-Agent': PRIVACY_USER_AGENTS[2],
+            Referer: referer,
+            Accept: 'image/avif,image/webp,image/apng,image/*,*/*;q=0.8',
+          },
+          signal: AbortSignal.timeout(9000),
+        });
+      }
       if (!upstream.ok) {
         res.status(upstream.status).end();
         return;
       }
-      const ct = (upstream.headers.get('content-type') || 'image/jpeg').toLowerCase();
+      const rawCt = (upstream.headers.get('content-type') || '').toLowerCase();
+      const buf = Buffer.from(await upstream.arrayBuffer());
+      const ct = rawCt.startsWith('image/')
+        ? rawCt
+        : sniffImageMime(buf, '');
       if (!ct.startsWith('image/')) {
         res.status(404).end();
         return;
       }
-      const buf = Buffer.from(await upstream.arrayBuffer());
       cacheSet(cacheKey, { buf, ct }, 1_800_000, 'manga-img-proxy');
       res.setHeader('Content-Type', ct);
       res.setHeader('Cache-Control', 'public, max-age=86400');
@@ -9578,9 +9980,9 @@ async function startServer(): Promise<void> {
   app.get('/api/manga/list', async (req, res) => {
     const sourceRaw = String(req.query.source || 'all').toLowerCase();
     const source: MangaSource | 'all' =
-      sourceRaw === 'momonga' || sourceRaw === 'doujinsmart' || sourceRaw === 'itadou' ? sourceRaw : 'all';
+      sourceRaw === 'momonga' || sourceRaw === 'doujinsmart' || sourceRaw === 'itadou' || sourceRaw === 'raw' ? sourceRaw : 'all';
     const page = Math.max(1, Number(req.query.page || 1) || 1);
-    const cacheKey = `manga:list:${source}:${page}`;
+    const cacheKey = `manga:list:v2:${source}:${page}`;
     const cached = cacheGet<MangaListResponse>(cacheKey);
     if (cached.hit && !cached.stale && cached.data) {
       res.setHeader('X-Cache', 'HIT');
@@ -9589,24 +9991,28 @@ async function startServer(): Promise<void> {
     }
 
     try {
-      const [mo, ds, it] = await Promise.all([
+      const [mo, ds, it, rw] = await Promise.all([
         source === 'all' || source === 'momonga' ? fetchMomongaList('', page).catch(() => []) : Promise.resolve([]),
         source === 'all' || source === 'doujinsmart' ? fetchDoujinSmartList('', page).catch(() => []) : Promise.resolve([]),
         source === 'all' || source === 'itadou' ? fetchItadouList('', page).catch(() => []) : Promise.resolve([]),
+        source === 'all' || source === 'raw' ? fetchRawMangaList('', page).catch(() => []) : Promise.resolve([]),
       ]);
       const items: MangaItem[] = [];
       if (source === 'all') {
-        const maxLen = Math.max(mo.length, ds.length, it.length);
+        const maxLen = Math.max(mo.length, ds.length, it.length, rw.length);
         for (let i = 0; i < maxLen; i++) {
+          if (rw[i]) items.push(rw[i]);
           if (mo[i]) items.push(mo[i]);
           if (ds[i]) items.push(ds[i]);
           if (it[i]) items.push(it[i]);
         }
       } else {
-        items.push(...mo, ...ds, ...it);
+        items.push(...mo, ...ds, ...it, ...rw);
       }
       const payload: MangaListResponse = { ok: true, source, page, items };
-      cacheSet(cacheKey, payload, 180_000, 'manga-list');
+      if (items.length > 0) {
+        cacheSet(cacheKey, payload, 180_000, 'manga-list');
+      }
       res.setHeader('X-Cache', 'MISS');
       res.json(payload);
     } catch (err) {
@@ -9618,13 +10024,13 @@ async function startServer(): Promise<void> {
     const q = String(req.query.q || '').trim();
     const sourceRaw = String(req.query.source || 'all').toLowerCase();
     const source: MangaSource | 'all' =
-      sourceRaw === 'momonga' || sourceRaw === 'doujinsmart' || sourceRaw === 'itadou' ? sourceRaw : 'all';
+      sourceRaw === 'momonga' || sourceRaw === 'doujinsmart' || sourceRaw === 'itadou' || sourceRaw === 'raw' ? sourceRaw : 'all';
     const page = Math.max(1, Number(req.query.page || 1) || 1);
     if (!q) {
       res.redirect(302, `/api/manga/list?source=${source}&page=${page}`);
       return;
     }
-    const cacheKey = `manga:search:${source}:${q.toLowerCase()}:${page}`;
+    const cacheKey = `manga:search:v2:${source}:${q.toLowerCase()}:${page}`;
     const cached = cacheGet<MangaListResponse>(cacheKey);
     if (cached.hit && !cached.stale && cached.data) {
       res.setHeader('X-Cache', 'HIT');
@@ -9633,20 +10039,24 @@ async function startServer(): Promise<void> {
     }
 
     try {
-      const [mo, ds, it] = await Promise.all([
+      const [mo, ds, it, rw] = await Promise.all([
         source === 'all' || source === 'momonga' ? fetchMomongaList(q, page).catch(() => []) : Promise.resolve([]),
         source === 'all' || source === 'doujinsmart' ? fetchDoujinSmartList(q, page).catch(() => []) : Promise.resolve([]),
         source === 'all' || source === 'itadou' ? fetchItadouList(q, page).catch(() => []) : Promise.resolve([]),
+        source === 'all' || source === 'raw' ? fetchRawMangaList(q, page).catch(() => []) : Promise.resolve([]),
       ]);
       const items: MangaItem[] = [];
-      const maxLen = Math.max(mo.length, ds.length, it.length);
+      const maxLen = Math.max(mo.length, ds.length, it.length, rw.length);
       for (let i = 0; i < maxLen; i++) {
+        if (rw[i]) items.push(rw[i]);
         if (mo[i]) items.push(mo[i]);
         if (ds[i]) items.push(ds[i]);
         if (it[i]) items.push(it[i]);
       }
       const payload: MangaListResponse = { ok: true, source, query: q, page, items };
-      cacheSet(cacheKey, payload, 120_000, 'manga-search');
+      if (items.length > 0) {
+        cacheSet(cacheKey, payload, 120_000, 'manga-search');
+      }
       res.setHeader('X-Cache', 'MISS');
       res.json(payload);
     } catch (err) {
@@ -9657,13 +10067,14 @@ async function startServer(): Promise<void> {
   app.get('/api/manga/detail', async (req, res) => {
     const sourceRaw = String(req.query.source || '').toLowerCase();
     const targetUrl = String(req.query.url || '').trim();
+    const chapterUrl = String(req.query.chapterUrl || '').trim();
     const id = String(req.query.id || '').trim();
     if (!targetUrl && !id) {
       res.status(400).json({ error: 'source and url/id are required' });
       return;
     }
 
-    const cacheKey = `manga:detail:${crypto.createHash('sha1').update(`${sourceRaw}:${id}:${targetUrl}`).digest('hex').slice(0, 16)}`;
+    const cacheKey = `manga:detail:v2:${crypto.createHash('sha1').update(`${sourceRaw}:${id}:${targetUrl}:${chapterUrl}`).digest('hex').slice(0, 16)}`;
     const cached = cacheGet<{ ok: boolean; detail: MangaDetail }>(cacheKey);
     if (cached.hit && !cached.stale && cached.data) {
       res.setHeader('X-Cache', 'HIT');
@@ -9678,9 +10089,96 @@ async function startServer(): Promise<void> {
           ? 'momonga'
           : sourceRaw === 'doujinsmart' || targetUrl.includes('ddd-smart.net')
             ? 'doujinsmart'
-            : 'itadou';
+            : sourceRaw === 'raw' || targetUrl.includes('rawkuma.net') || id.startsWith('rk_')
+              ? 'raw'
+              : 'itadou';
 
-      if (inferredSource === 'momonga') {
+      if (inferredSource === 'raw') {
+        const parsed = await assertSafeExternalUrl(targetUrl);
+        if (!parsed.hostname.endsWith('rawkuma.net')) throw new Error('Invalid Rawkuma URL');
+        const r = await proxiedFetch(parsed.toString(), {
+          headers: { 'User-Agent': PRIVACY_USER_AGENTS[0], Referer: 'https://rawkuma.net/' },
+          signal: AbortSignal.timeout(8000),
+        });
+        const buf = Buffer.from(await r.arrayBuffer());
+        const { text: seriesHtml } = decodeBufferTextSafe(buf, r.headers.get('content-type') || '');
+        const title = decodeHtmlEntitiesDeep(
+          seriesHtml.match(/<h1[^>]*>([\s\S]*?)<\/h1>/i)?.[1]?.replace(/<[^>]+>/g, '').trim() ||
+            seriesHtml.match(/<title[^>]*>([\s\S]*?)<\/title>/i)?.[1]?.replace(/\s*[-|–]\s*Rawkuma.*$/i, '').trim() ||
+            '漫画Raw',
+        );
+        const seriesSlug = parsed.pathname.replace(/^\/manga\/|\/+$/g, '');
+        const chaptersMap = new Map<string, { id: string; title: string; url: string }>();
+        const chRe = /<a\b[^>]*href="(https:\/\/rawkuma\.net\/manga\/[^"\/]+\/chapter-[^"\/]+\/?)"[^>]*>([\s\S]*?)<\/a>/gi;
+        let cm: RegExpExecArray | null;
+        while ((cm = chRe.exec(seriesHtml)) !== null) {
+          const chUrl = cm[1].endsWith('/') ? cm[1] : `${cm[1]}/`;
+          if (seriesSlug && !chUrl.includes(`/manga/${seriesSlug}/`)) continue;
+          if (chaptersMap.has(chUrl)) continue;
+          const rawLabel = decodeHtmlEntitiesDeep(cm[2].replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim());
+          const numMatch = chUrl.match(/chapter-([^\/]+)/i);
+          const fallbackLabel = numMatch ? `第${numMatch[1].split('.')[0]}話` : 'チャプター';
+          chaptersMap.set(chUrl, {
+            id: numMatch?.[1] || String(chaptersMap.size + 1),
+            title: rawLabel && rawLabel.length <= 60 ? rawLabel : fallbackLabel,
+            url: chUrl,
+          });
+        }
+        const chapters = Array.from(chaptersMap.values());
+        let activeChapterUrl = parsed.toString();
+        if (chapterUrl) {
+          const parsedCh = await assertSafeExternalUrl(chapterUrl);
+          if (!parsedCh.hostname.endsWith('rawkuma.net')) throw new Error('Invalid Rawkuma chapter URL');
+          activeChapterUrl = parsedCh.toString();
+        } else if (chapters.length > 0 && !/\/chapter-/i.test(parsed.pathname)) {
+          // Default to the latest or first available chapter
+          activeChapterUrl = chapters[0].url;
+        }
+
+        let chapHtml = seriesHtml;
+        if (activeChapterUrl !== parsed.toString()) {
+          const cr = await proxiedFetch(activeChapterUrl, {
+            headers: { 'User-Agent': PRIVACY_USER_AGENTS[0], Referer: parsed.toString() },
+            signal: AbortSignal.timeout(9000),
+          });
+          const cbuf = Buffer.from(await cr.arrayBuffer());
+          chapHtml = decodeBufferTextSafe(cbuf, cr.headers.get('content-type') || '').text;
+        }
+
+        const rawCdnMatches = [
+          ...new Set(
+            [...chapHtml.matchAll(/(?:https?:)?\/\/cdn\.rawkuma\.com\/[^\s"'<>\\]+\.(?:webp|jpg|jpeg|png|gif)/gi)].map(
+              (x) => normalizeMangaHttpUrl(x[0]),
+            ),
+          ),
+        ];
+        const fallbackUploads = rawCdnMatches.length > 0
+          ? rawCdnMatches
+          : [...new Set(
+              [...chapHtml.matchAll(/<img[^>]+(?:data-src|data-lazy-src|src)="([^"]+\/wp-content\/uploads\/[^"]+\.(?:jpg|jpeg|png|webp))"/gi)]
+                .map((x) => normalizeMangaHttpUrl(x[1]))
+                .filter((u) => !/logo|avatar|icon|banner/i.test(u)),
+            )];
+        const proxiedPages = fallbackUploads.map((u) => proxyMangaImgUrl(u, activeChapterUrl));
+        const coverMatch = seriesHtml.match(/property="og:image"\s+content="([^"]+)"/i) || seriesHtml.match(/<img[^>]+src="(https:\/\/rawkuma\.net\/wp-content\/uploads\/[^"]+)"/i);
+        const proxiedCover = coverMatch ? proxyMangaImgUrl(normalizeMangaHttpUrl(coverMatch[1]), 'https://rawkuma.net/') : (proxiedPages[0] || '');
+        const tags = [...new Set([...seriesHtml.matchAll(/<a[^>]+href="https:\/\/rawkuma\.net\/genres\/[^"]+"[^>]*>([^<]+)<\/a>/gi)].map((x) => decodeHtmlEntitiesDeep(x[1].trim())))];
+
+        detail = {
+          id: id || `rk_${seriesSlug || Date.now()}`,
+          source: 'raw',
+          sourceLabel: '漫画Raw',
+          title,
+          url: parsed.toString(),
+          coverUrl: proxiedCover,
+          tags: tags.length > 0 ? tags.slice(0, 12) : ['漫画Raw'],
+          dateLabel: '最新',
+          pageCount: proxiedPages.length,
+          pages: proxiedPages,
+          chapters,
+          activeChapterUrl,
+        };
+      } else if (inferredSource === 'momonga') {
         const parsed = await assertSafeExternalUrl(targetUrl);
         if (!parsed.hostname.endsWith('momon-ga.com')) throw new Error('Invalid Momonga URL');
         const r = await proxiedFetch(parsed.toString(), {
@@ -9693,7 +10191,7 @@ async function startServer(): Promise<void> {
         const tags = [...new Set([...html.matchAll(/<a[^>]+href="https:\/\/momon-ga\.com\/tag\/[^"]+"[^>]*>([^<]+)<\/a>/gi)].map((x) => decodeHtmlEntitiesDeep(x[1].trim())))];
         const parody = decodeHtmlEntitiesDeep(html.match(/<a[^>]+href="https:\/\/momon-ga\.com\/parody\/[^"]+"[^>]*>([^<]+)<\/a>/i)?.[1]?.trim() || '');
         const circle = decodeHtmlEntitiesDeep(html.match(/<a[^>]+href="https:\/\/momon-ga\.com\/circle\/[^"]+"[^>]*>([^<]+)<\/a>/i)?.[1]?.trim() || '');
-        const rawPages = [...new Set([...html.matchAll(/https:\/\/z\d+\.momon-ga\.me\/galleries\/[^\s"'<>]+\.(?:webp|jpg|jpeg|png)/gi)].map((x) => x[0]))];
+        const rawPages = [...new Set([...html.matchAll(/(?:https?:)?\/\/z\d+\.momon-ga\.(?:me|com)\/galleries\/[^\s"'<>]+\.(?:webp|jpg|jpeg|png|gif)/gi)].map((x) => normalizeMangaHttpUrl(x[0])))];
         const proxiedPages = rawPages.map((u) => proxyMangaImgUrl(u, 'https://momon-ga.com/'));
         detail = {
           id: id || `mo_${Date.now()}`,
@@ -9722,8 +10220,8 @@ async function startServer(): Promise<void> {
         const buf = Buffer.from(await r.arrayBuffer());
         const { text: html } = decodeBufferTextSafe(buf, r.headers.get('content-type') || '');
         const rawTitle = decodeHtmlEntitiesDeep(html.match(/<title[^>]*>([^<]+)<\/title>/i)?.[1]?.replace(/\s*\|\s*同人すまーと.*$/i, '').trim() || `同人スマート ${g}/${dir}`);
-        const pageRegex = new RegExp(`https://cdn\\.ddd-smart\\.net/${g}/${dir}/\\d+\\.(?:jpg|jpeg|png|webp)`, 'gi');
-        const rawPages = [...new Set(html.match(pageRegex) || [])];
+        const pageRegex = new RegExp(`(?:https?:)?//cdn\\.ddd-smart\\.net/${g}/${dir}/\\d+\\.(?:jpg|jpeg|png|webp|gif)`, 'gi');
+        const rawPages = [...new Set((html.match(pageRegex) || []).map((u) => normalizeMangaHttpUrl(u)))];
         const proxiedPages = rawPages.map((u) => proxyMangaImgUrl(u, 'https://ddd-smart.net/'));
         detail = {
           id: id || `ds_${g}_${dir}`,
@@ -9748,7 +10246,7 @@ async function startServer(): Promise<void> {
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
         const post = (await r.json()) as any;
         const contentHtml = String(post?.content?.rendered || '');
-        const rawPages = [...new Set([...contentHtml.matchAll(/<img[^>]+src="(https:\/\/ita-do\.com\/wp-content\/uploads\/[^"]+\.(?:jpg|jpeg|png|webp|gif))"/gi)].map((x) => x[1]))];
+        const rawPages = [...new Set([...contentHtml.matchAll(/<img[^>]+src="((?:https?:)?\/\/ita-do\.com\/wp-content\/uploads\/[^"]+\.(?:jpg|jpeg|png|webp|gif))"/gi)].map((x) => normalizeMangaHttpUrl(x[1])))];
         const proxiedPages = rawPages.map((u) => proxyMangaImgUrl(u, 'https://ita-do.com/'));
         const title = decodeHtmlEntitiesDeep(String(post?.title?.rendered || '無題').replace(/<[^>]+>/g, '').trim());
         detail = {
@@ -9783,24 +10281,42 @@ async function startServer(): Promise<void> {
   // -------------------------------------------------------------------------
   const proxyCookieJar = new Map<string, string>();
 
-  function getStealthProxyHeaders(serverNum: 1 | 2 | 3, targetUrl: string, referer = 'https://duckduckgo.com/'): Record<string, string> {
+  function setProxyCookie(hostname: string, setCookies: string[]): void {
+    if (setCookies.length === 0) return;
+    const prev = proxyCookieJar.get(hostname) || '';
+    const map = new Map<string, string>();
+    for (const part of prev.split(';')) {
+      const idx = part.indexOf('=');
+      if (idx > 0) map.set(part.slice(0, idx).trim(), part.slice(idx + 1).trim());
+    }
+    for (const raw of setCookies) {
+      const kv = raw.split(';')[0] || '';
+      const idx = kv.indexOf('=');
+      if (idx > 0) map.set(kv.slice(0, idx).trim(), kv.slice(idx + 1).trim());
+    }
+    if (proxyCookieJar.size > 400) {
+      const oldest = proxyCookieJar.keys().next().value;
+      if (oldest) proxyCookieJar.delete(oldest);
+    }
+    proxyCookieJar.set(hostname, [...map.entries()].map(([k, v]) => `${k}=${v}`).join('; '));
+  }
+
+  function getStealthProxyHeaders(serverNum: 1 | 2 | 3, targetUrl: string, referer?: string): Record<string, string> {
+    const parsed = new URL(targetUrl);
     const uaIdx = serverNum === 2 ? 3 : serverNum === 3 ? 2 : 0;
-    const hostKey = new URL(targetUrl).hostname;
-    const cookie = proxyCookieJar.get(hostKey);
+    const cookie = proxyCookieJar.get(parsed.hostname);
+    const effectiveRef = referer || `${parsed.protocol}//${parsed.hostname}/`;
     const headers: Record<string, string> = {
       'User-Agent': PRIVACY_USER_AGENTS[uaIdx % PRIVACY_USER_AGENTS.length],
-      Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,image/webp,*/*;q=0.8',
+      Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8',
       'Accept-Language': 'ja,en-US;q=0.9,en;q=0.8',
       'Upgrade-Insecure-Requests': '1',
-      'Cache-Control': 'max-age=0',
+      Referer: effectiveRef,
+      'Sec-Fetch-Dest': 'document',
+      'Sec-Fetch-Mode': 'navigate',
+      'Sec-Fetch-Site': serverNum === 2 ? 'cross-site' : 'none',
+      'Sec-Fetch-User': '?1',
     };
-    if (serverNum === 2) {
-      headers['Referer'] = referer;
-      headers['Sec-Fetch-Dest'] = 'document';
-      headers['Sec-Fetch-Mode'] = 'navigate';
-      headers['Sec-Fetch-Site'] = 'cross-site';
-      headers['Sec-Fetch-User'] = '?1';
-    }
     if (cookie) headers['Cookie'] = cookie;
     return headers;
   }
@@ -9808,58 +10324,118 @@ async function startServer(): Promise<void> {
   async function safeFetchWithRedirectAndCookieJar(
     initialUrl: string,
     serverNum: 1 | 2 | 3,
-    timeoutMs = 10_000,
-  ): Promise<{ response: Response; finalUrl: string }> {
+    timeoutMs = 11_000,
+    options?: { method?: string; body?: string; contentType?: string; referer?: string },
+  ): Promise<{ response: Response; finalUrl: string; buffered?: Buffer }> {
     let currentUrl = initialUrl;
-    for (let hop = 0; hop < 6; hop++) {
-      const parsed = await assertSafeExternalUrl(currentUrl);
-      const headers = getStealthProxyHeaders(serverNum, parsed.toString());
-      let r = await proxiedFetch(parsed.toString(), {
-        headers,
-        redirect: 'manual',
-        signal: AbortSignal.timeout(timeoutMs),
-      });
+    let currentMethod = (options?.method || 'GET').toUpperCase();
+    let currentBody = options?.body;
+    const profileOrder: (1 | 2 | 3)[] = [
+      serverNum,
+      serverNum === 2 ? 1 : 2,
+      serverNum === 3 ? 1 : 3,
+    ];
 
-      // Retry with alternative stealth fingerprint if origin blocked with 403/429
-      if ((r.status === 403 || r.status === 429) && serverNum === 2) {
-        const altHeaders = getStealthProxyHeaders(1, parsed.toString(), 'https://www.google.com/');
-        r = await proxiedFetch(parsed.toString(), {
-          headers: altHeaders,
+    for (let hop = 0; hop < 7; hop++) {
+      const parsed = await assertSafeExternalUrl(currentUrl);
+      const sendReq = async (profile: 1 | 2 | 3, ref?: string) => {
+        const h = getStealthProxyHeaders(profile, parsed.toString(), ref || options?.referer);
+        if (currentMethod === 'POST' && options?.contentType) {
+          h['Content-Type'] = options.contentType;
+          h['Origin'] = `${parsed.protocol}//${parsed.hostname}`;
+        }
+        return proxiedFetch(parsed.toString(), {
+          method: currentMethod,
+          headers: h,
+          body: currentMethod === 'POST' ? currentBody : undefined,
           redirect: 'manual',
           signal: AbortSignal.timeout(timeoutMs),
         });
+      };
+
+      let r = await sendReq(profileOrder[0]);
+      if ((r.status === 403 || r.status === 406 || r.status === 429 || r.status === 503) && currentMethod === 'GET') {
+        for (let altIdx = 1; altIdx < profileOrder.length; altIdx++) {
+          const altRef = altIdx === 1 ? 'https://www.google.com/' : 'https://duckduckgo.com/';
+          const retry = await sendReq(profileOrder[altIdx], altRef);
+          if (retry.ok || (retry.status >= 300 && retry.status < 400)) {
+            r = retry;
+            break;
+          }
+          r = retry;
+        }
       }
 
       const setCookies = (r.headers as unknown as { getSetCookie?: () => string[] }).getSetCookie?.() || [];
-      if (setCookies.length > 0) {
-        const merged = setCookies.map((c) => c.split(';')[0]).filter(Boolean).join('; ');
-        if (merged) proxyCookieJar.set(parsed.hostname, merged);
-      }
+      setProxyCookie(parsed.hostname, setCookies);
 
       if (r.status >= 300 && r.status < 400) {
         const loc = r.headers.get('location');
         if (loc) {
           currentUrl = new URL(loc, parsed).toString();
+          if (r.status === 301 || r.status === 302 || r.status === 303) {
+            currentMethod = 'GET';
+            currentBody = undefined;
+          }
           continue;
         }
       }
+
+      // Check <meta http-equiv="refresh" content="...;url=..."> in HTML
+      const ct = (r.headers.get('content-type') || '').toLowerCase();
+      if (ct.includes('text/html')) {
+        const buf = Buffer.from(await r.arrayBuffer());
+        const headSlice = buf.subarray(0, 6144).toString('utf8');
+        const metaRefresh = headSlice.match(/<meta[^>]+http-equiv\s*=\s*["']?refresh["']?[^>]*content\s*=\s*["']\s*\d+\s*;\s*url\s*=\s*([^"'>]+)["']/i);
+        if (metaRefresh?.[1]) {
+          const nextAbs = new URL(decodeHtmlEntitiesDeep(metaRefresh[1].trim()), parsed).toString();
+          if (nextAbs !== parsed.toString()) {
+            currentUrl = nextAbs;
+            currentMethod = 'GET';
+            currentBody = undefined;
+            continue;
+          }
+        }
+        return { response: r, finalUrl: parsed.toString(), buffered: buf };
+      }
+
       return { response: r, finalUrl: parsed.toString() };
     }
     throw new Error('リダイレクト回数が上限を超えました');
   }
 
-  function scrubAndRewriteHtmlForProxy(rawHtml: string, baseUrl: string, serverNum: 1 | 2 | 3): { html: string; adsBlocked: number; title: string } {
+  function scrubAndRewriteHtmlForProxy(rawHtml: string, pageUrl: string, serverNum: 1 | 2 | 3): { html: string; adsBlocked: number; title: string } {
     let adsBlocked = 0;
+    const baseTagMatch = rawHtml.match(/<base\b[^>]*href\s*=\s*(["'])([^"']+)\1/i);
+    let baseUrl = pageUrl;
+    if (baseTagMatch?.[2]) {
+      try {
+        baseUrl = new URL(decodeHtmlEntitiesDeep(baseTagMatch[2].trim()), pageUrl).toString();
+      } catch {
+        baseUrl = pageUrl;
+      }
+    }
+
     const titleMatch = rawHtml.match(/<title[^>]*>([\s\S]*?)<\/title>/i);
-    const pageTitle = titleMatch ? decodeHtmlEntitiesDeep(titleMatch[1].replace(/<[^>]+>/g, '').trim()) : baseUrl;
+    const pageTitle = titleMatch ? decodeHtmlEntitiesDeep(titleMatch[1].replace(/<[^>]+>/g, '').trim()) : pageUrl;
+
+    // Extract structured/OG metadata BEFORE stripping scripts so JS-heavy SPAs still render meaningfully
+    const ogTitle = decodeHtmlEntitiesDeep(
+      rawHtml.match(/<meta[^>]+property=["']og:title["'][^>]*content=["']([^"']+)["']/i)?.[1] || pageTitle,
+    );
+    const ogDesc = decodeHtmlEntitiesDeep(
+      rawHtml.match(/<meta[^>]+(?:property=["']og:description["']|name=["']description["'])[^>]*content=["']([^"']+)["']/i)?.[1] || '',
+    );
+    const ogImg = rawHtml.match(/<meta[^>]+property=["']og:image["'][^>]*content=["']([^"']+)["']/i)?.[1] || '';
 
     let cleaned = rawHtml
+      .replace(/<base\b[^>]*>/gi, '')
       // Strip all script / noscript tags completely to eliminate ads & XSS execution
       .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, () => {
         adsBlocked += 1;
         return '';
       })
-      .replace(/<noscript\b[^>]*>[\s\S]*?<\/noscript>/gi, '')
+      .replace(/<noscript\b[^>]*>([\s\S]*?)<\/noscript>/gi, '$1')
       // Strip ad iframes & common ad network tags
       .replace(/<iframe\b[^>]*>[\s\S]*?<\/iframe>/gi, () => {
         adsBlocked += 1;
@@ -9884,14 +10460,20 @@ async function startServer(): Promise<void> {
     };
 
     const rewriteCssUrls = (cssText: string): string =>
-      cssText.replace(/url\(\s*(['"]?)([^)'"]+)\1\s*\)/gi, (full, q, raw) => {
-        const abs = resolveAbs(raw);
-        if (!abs) return full;
-        if (/doubleclick|googlesyndication|adservice|amazon-adsystem|criteo|taboola|outbrain/i.test(abs)) {
-          return 'none';
-        }
-        return `url(${q}/api/proxy/asset?srv=${serverNum}&url=${encodeURIComponent(abs)}${q})`;
-      });
+      cssText
+        .replace(/@import\s+(?:url\(\s*)?(['"]?)([^)'";\s]+)\1\s*\)?/gi, (full, q, raw) => {
+          const abs = resolveAbs(raw);
+          if (!abs) return full;
+          return `@import url("/api/proxy/asset?srv=${serverNum}&url=${encodeURIComponent(abs)}")`;
+        })
+        .replace(/url\(\s*(['"]?)([^)'"]+)\1\s*\)/gi, (full, q, raw) => {
+          const abs = resolveAbs(raw);
+          if (!abs) return full;
+          if (/doubleclick|googlesyndication|adservice|amazon-adsystem|criteo|taboola|outbrain/i.test(abs)) {
+            return 'none';
+          }
+          return `url(${q}/api/proxy/asset?srv=${serverNum}&url=${encodeURIComponent(abs)}${q})`;
+        });
 
     const rewriteSrcset = (srcsetVal: string): string =>
       srcsetVal
@@ -9910,18 +10492,20 @@ async function startServer(): Promise<void> {
         .join(', ');
 
     cleaned = cleaned
-      .replace(/(<a\b[^>]*\bhref\s*=\s*)(["'])([^"']+)\2/gi, (full, pre, q, hrefVal) => {
+      .replace(/(<(?:a|area)\b[^>]*\bhref\s*=\s*)(["'])([^"']+)\2/gi, (full, pre, q, hrefVal) => {
         const abs = resolveAbs(hrefVal);
         if (!abs) return full;
         return `${pre}${q}/api/proxy/render?srv=${serverNum}&url=${encodeURIComponent(abs)}${q}`;
       })
-      .replace(/(<form\b[^>]*\baction\s*=\s*)(["'])([^"']*)\2/gi, (full, pre, q, actVal) => {
-        const abs = resolveAbs(actVal || baseUrl);
-        if (!abs) return full;
-        return `${pre}${q}/api/proxy/render?srv=${serverNum}&url=${encodeURIComponent(abs)}${q}`;
+      // Rewrite <form> tags so search/login forms submit via /api/proxy/submit preserving target URL & server
+      .replace(/<form\b([^>]*)>/gi, (_full, rawAttrs: string) => {
+        const actionMatch = rawAttrs.match(/\baction\s*=\s*(["'])([^"']*)\1/i);
+        const absAction = resolveAbs(actionMatch?.[2] || pageUrl) || pageUrl;
+        const cleanedAttrs = rawAttrs.replace(/\baction\s*=\s*(["'])[^"']*\1/gi, '');
+        return `<form${cleanedAttrs} action="/api/proxy/submit"><input type="hidden" name="__proxy_target" value="${escapeHtml(absAction)}"><input type="hidden" name="__proxy_srv" value="${serverNum}">`;
       })
-      // Promote lazy-load attributes (data-src, data-original, data-lazy-src) to proxied src
-      .replace(/<(img|source)\b([^>]*)>/gi, (full, tag, attrs: string) => {
+      // Promote lazy-load attributes (data-src, data-original, data-lazy-src, data-srcset)
+      .replace(/<(img|source|image)\b([^>]*)>/gi, (full, tag, attrs: string) => {
         let nextAttrs = attrs;
         const lazyMatch = nextAttrs.match(/\bdata-(?:src|original|lazy-src)\s*=\s*(["'])([^"']+)\1/i);
         if (lazyMatch) {
@@ -9936,7 +10520,7 @@ async function startServer(): Promise<void> {
           }
         }
         nextAttrs = nextAttrs
-          .replace(/(\b(?:src|poster)\s*=\s*)(["'])([^"']+)\2/gi, (m, p, q, srcVal) => {
+          .replace(/(\b(?:src|poster|href|xlink:href)\s*=\s*)(["'])([^"']+)\2/gi, (m, p, q, srcVal) => {
             const abs = resolveAbs(srcVal);
             if (!abs) return m;
             if (/doubleclick|googlesyndication|adservice|amazon-adsystem|criteo|taboola|outbrain/i.test(abs)) {
@@ -9945,8 +10529,8 @@ async function startServer(): Promise<void> {
             }
             return `${p}${q}/api/proxy/asset?srv=${serverNum}&url=${encodeURIComponent(abs)}${q}`;
           })
-          .replace(/(\bsrcset\s*=\s*)(["'])([^"']+)\2/gi, (_m, p, q, setVal) => {
-            return `${p}${q}${rewriteSrcset(setVal)}${q}`;
+          .replace(/(\b(?:srcset|data-srcset)\s*=\s*)(["'])([^"']+)\2/gi, (_m, _p, q, setVal) => {
+            return `srcset=${q}${rewriteSrcset(setVal)}${q}`;
           });
         return `<${tag}${nextAttrs}>`;
       })
@@ -9966,6 +10550,42 @@ async function startServer(): Promise<void> {
       .replace(/(\bstyle\s*=\s*)(["'])([^"']*url\([^"']*)\2/gi, (_full, pre, q, stVal) => {
         return `${pre}${q}${rewriteCssUrls(stVal)}${q}`;
       });
+
+    // Detect JS-shell SPAs where stripping <script> leaves near-empty content and inject a readable fallback view
+    const strippedBodyText = cleaned
+      .replace(/<style\b[^>]*>[\s\S]*?<\/style>/gi, '')
+      .replace(/<[^>]+>/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+
+    if (strippedBodyText.length < 160 && (ogDesc || ogImg || ogTitle)) {
+      const absOgImg = ogImg ? resolveAbs(ogImg) : null;
+      const heroImgTag = absOgImg
+        ? `<img src="/api/proxy/asset?srv=${serverNum}&url=${encodeURIComponent(absOgImg)}" alt="" style="max-width:100%;max-height:320px;border-radius:12px;margin-bottom:16px;object-fit:cover;">`
+        : '';
+      const rawLinks: string[] = [];
+      const linkMatches = [...rawHtml.matchAll(/<a\b[^>]*href="([^"]+)"[^>]*>([\s\S]*?)<\/a>/gi)].slice(0, 16);
+      for (const lm of linkMatches) {
+        const absL = resolveAbs(lm[1]);
+        const lbl = decodeHtmlEntitiesDeep(lm[2].replace(/<[^>]+>/g, '').trim());
+        if (absL && lbl.length >= 2) {
+          rawLinks.push(`<a href="/api/proxy/render?srv=${serverNum}&url=${encodeURIComponent(absL)}" style="display:inline-block;padding:6px 12px;background:#1e293b;color:#38bdf8;border-radius:8px;text-decoration:none;font-size:13px;border:1px solid #334155;">${escapeHtml(lbl.slice(0, 60))}</a>`);
+        }
+      }
+      const readerPanel = `<div style="max-width:860px;margin:28px auto;padding:24px;background:#0f172a;color:#e2e8f0;border:1px solid #1e293b;border-radius:16px;font-family:system-ui,-apple-system,sans-serif;line-height:1.6;">
+        <div style="font-size:11px;color:#38bdf8;font-weight:700;letter-spacing:0.06em;text-transform:uppercase;margin-bottom:6px;">寿司tube ステルスリーダー表示</div>
+        <h1 style="font-size:22px;font-weight:700;margin:0 0 12px;color:#fff;">${escapeHtml(ogTitle)}</h1>
+        ${heroImgTag}
+        ${ogDesc ? `<p style="font-size:15px;color:#cbd5e1;margin:0 0 16px;">${escapeHtml(ogDesc)}</p>` : ''}
+        <div style="font-size:12px;color:#94a3b8;margin-bottom:12px;">JavaScript実行を抑止して安全にテキストとメタ情報を抽出しました (${escapeHtml(baseUrl)})</div>
+        ${rawLinks.length > 0 ? `<div style="display:flex;flex-wrap:wrap;gap:8px;margin-top:14px;">${rawLinks.join('')}</div>` : ''}
+      </div>`;
+      if (/<body[^>]*>/i.test(cleaned)) {
+        cleaned = cleaned.replace(/<body[^>]*>/i, (m) => `${m}${readerPanel}`);
+      } else {
+        cleaned = `<html><body style="background:#020617;margin:0;">${readerPanel}${cleaned}</body></html>`;
+      }
+    }
 
     // Inject lightweight dark-mode readability & ad-hiding CSS + safe navigation base
     const adHideCss = `<style data-sushitube-adblock="1">[class*="adsbox"],[id*="google_ads"],ins.adsbygoogle,.ad-banner,.advertisement{display:none!important;}img{max-width:100%;height:auto;}</style>`;
@@ -10243,6 +10863,53 @@ async function startServer(): Promise<void> {
     }
   });
 
+  function sendProxyRenderedResponse(
+    res: express.Response,
+    response: Response,
+    finalUrl: string,
+    serverNumber: 1 | 2 | 3,
+    buf: Buffer,
+  ): void {
+    const ct = (response.headers.get('content-type') || 'text/html').toLowerCase();
+    if (ct.startsWith('image/')) {
+      res.setHeader('Content-Type', ct);
+      res.send(buf);
+      return;
+    }
+    if (ct.includes('application/pdf')) {
+      res.setHeader('Content-Type', 'application/pdf');
+      res.setHeader('Content-Disposition', 'inline');
+      res.send(buf);
+      return;
+    }
+    const { text } = decodeBufferTextSafe(buf, ct);
+    if (ct.includes('application/json') || ct.includes('text/plain') || ct.includes('text/xml') || ct.includes('application/xml')) {
+      const formatted = ct.includes('json')
+        ? (() => {
+            try {
+              return JSON.stringify(JSON.parse(text), null, 2);
+            } catch {
+              return text;
+            }
+          })()
+        : text;
+      res.setHeader('Content-Type', 'text/html; charset=utf-8');
+      res.setHeader('Content-Security-Policy', "default-src 'self' data:; script-src 'none'; style-src 'unsafe-inline'; object-src 'none';");
+      res.send(
+        `<!doctype html><html><body style="margin:0;padding:24px;background:#0f172a;color:#e2e8f0;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:13px;"><div style="margin-bottom:12px;color:#38bdf8;font-weight:700;">${escapeHtml(finalUrl)} (${escapeHtml(ct)})</div><pre style="white-space:pre-wrap;word-break:break-word;background:#020617;padding:16px;border-radius:12px;border:1px solid #1e293b;">${escapeHtml(formatted)}</pre></body></html>`,
+      );
+      return;
+    }
+
+    const { html } = scrubAndRewriteHtmlForProxy(text, finalUrl, serverNumber);
+    res.setHeader('Content-Type', 'text/html; charset=utf-8');
+    res.setHeader(
+      'Content-Security-Policy',
+      "default-src 'self' data: blob:; script-src 'none'; style-src 'self' 'unsafe-inline' data:; img-src 'self' data: blob:; object-src 'none'; base-uri 'none';",
+    );
+    res.send(html);
+  }
+
   app.get('/api/proxy/render', async (req, res) => {
     const rawUrl = String(req.query.url || '').trim();
     const srvRaw = Number(req.query.srv || 2);
@@ -10252,27 +10919,58 @@ async function startServer(): Promise<void> {
       return;
     }
     try {
-      const { response, finalUrl } = await safeFetchWithRedirectAndCookieJar(rawUrl, serverNumber, 10_000);
-      const ct = (response.headers.get('content-type') || 'text/html').toLowerCase();
-      const buf = Buffer.from(await response.arrayBuffer());
-      if (ct.startsWith('image/')) {
-        res.setHeader('Content-Type', ct);
-        res.send(buf);
-        return;
-      }
-      const { text } = decodeBufferTextSafe(buf, ct);
-      const { html } = scrubAndRewriteHtmlForProxy(text, finalUrl, serverNumber);
-      res.setHeader('Content-Type', 'text/html; charset=utf-8');
-      res.setHeader(
-        'Content-Security-Policy',
-        "default-src 'self' data: blob:; script-src 'none'; style-src 'self' 'unsafe-inline' data:; img-src 'self' data: blob:; object-src 'none'; base-uri 'none';",
-      );
-      res.send(html);
+      const { response, finalUrl, buffered } = await safeFetchWithRedirectAndCookieJar(rawUrl, serverNumber, 11_000);
+      const buf = buffered || Buffer.from(await response.arrayBuffer());
+      sendProxyRenderedResponse(res, response, finalUrl, serverNumber, buf);
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'サイトへ接続できませんでした';
       const isBlocked = /プライベート|ローカル|禁止|http:\/\/ と https:\/\/|Invalid URL/i.test(msg);
       res.status(isBlocked ? 403 : 502).send(
-        `<!doctype html><html><body style="font-family:sans-serif;padding:24px;background:#111;color:#eee;"><h3>プロキシ読み込みエラー</h3><p>${escapeHtml(msg)}</p></body></html>`,
+        `<!doctype html><html><body style="font-family:system-ui,sans-serif;padding:28px;background:#0f172a;color:#e2e8f0;"><div style="max-width:600px;margin:24px auto;padding:20px;border:1px solid #334155;border-radius:12px;background:#1e293b;"><h3 style="margin:0 0 8px;color:#f87171;">プロキシ接続エラー</h3><p style="margin:0 0 12px;font-size:14px;">${escapeHtml(msg)}</p><p style="margin:0;font-size:12px;color:#94a3b8;">上部のサーバー切替 (1/2/3号機) で再試行すると接続できる場合があります。</p></div></body></html>`,
+      );
+    }
+  });
+
+  app.all('/api/proxy/submit', express.urlencoded({ extended: true, limit: '128kb' }), async (req, res) => {
+    const src = req.method === 'POST' ? (req.body || {}) : req.query;
+    const rawTarget = String(src.__proxy_target || '').trim();
+    const srvRaw = Number(src.__proxy_srv || 2);
+    const serverNumber = ([1, 2, 3].includes(srvRaw) ? srvRaw : 2) as 1 | 2 | 3;
+    if (!rawTarget) {
+      res.status(400).send('Missing target URL');
+      return;
+    }
+    try {
+      const targetParsed = await assertSafeExternalUrl(rawTarget);
+      const params = new URLSearchParams();
+      for (const [k, v] of Object.entries(src)) {
+        if (k === '__proxy_target' || k === '__proxy_srv') continue;
+        if (Array.isArray(v)) {
+          for (const item of v) params.append(k, String(item));
+        } else if (v !== undefined && v !== null) {
+          params.append(k, String(v));
+        }
+      }
+
+      if (req.method === 'POST') {
+        const { response, finalUrl, buffered } = await safeFetchWithRedirectAndCookieJar(
+          targetParsed.toString(),
+          serverNumber,
+          11_000,
+          { method: 'POST', body: params.toString(), contentType: 'application/x-www-form-urlencoded' },
+        );
+        const buf = buffered || Buffer.from(await response.arrayBuffer());
+        sendProxyRenderedResponse(res, response, finalUrl, serverNumber, buf);
+      } else {
+        for (const [k, v] of params.entries()) {
+          targetParsed.searchParams.set(k, v);
+        }
+        res.redirect(302, `/api/proxy/render?srv=${serverNumber}&url=${encodeURIComponent(targetParsed.toString())}`);
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'フォーム送信プロキシエラー';
+      res.status(502).send(
+        `<!doctype html><html><body style="font-family:system-ui,sans-serif;padding:24px;background:#0f172a;color:#e2e8f0;"><h3>プロキシ送信エラー</h3><p>${escapeHtml(msg)}</p></body></html>`,
       );
     }
   });
@@ -10407,27 +11105,30 @@ async function startServer(): Promise<void> {
   // 2. Public API Gateway, Reverse Proxy Shield & Web UI Host (0.0.0.0:3000)
   // -------------------------------------------------------------------------
   const proxyApp = express();
-  proxyApp.use(
-    cors({
-      origin: '*',
-      exposedHeaders: [
-        'X-Cache',
-        'X-Response-Time',
-        'X-Upstream-Node',
-        'X-Proxy-Shield',
-        'X-Origin-Protected',
-        'X-Kuro-Routed-Port',
-        'X-Kuro-Instance-Id',
-        'X-Kuro-Server-Id',
-        'X-Stream-Mode',
-        'X-Stream-Cache',
-        'X-Stream-Quality',
-        'X-Stream-Codec',
-        'Content-Range',
-        'Accept-Ranges',
-      ],
-    }),
-  );
+  const corsConfig = cors({
+    origin: '*',
+    methods: ['GET', 'POST', 'HEAD', 'OPTIONS'],
+    allowedHeaders: ['Content-Type', 'Range', 'Accept', 'Origin', 'Authorization'],
+    exposedHeaders: [
+      'X-Cache',
+      'X-Response-Time',
+      'X-Upstream-Node',
+      'X-Proxy-Shield',
+      'X-Origin-Protected',
+      'X-Kuro-Routed-Port',
+      'X-Kuro-Instance-Id',
+      'X-Kuro-Server-Id',
+      'X-Stream-Mode',
+      'X-Stream-Cache',
+      'X-Stream-Quality',
+      'X-Stream-Codec',
+      'Content-Range',
+      'Content-Length',
+      'Accept-Ranges',
+    ],
+  });
+  proxyApp.use(corsConfig);
+  proxyApp.options('*', corsConfig);
 
   // Global Security Headers on every Proxy response
   proxyApp.use((_req, res, next) => {
@@ -10518,6 +11219,7 @@ async function startServer(): Promise<void> {
       req.originalUrl.startsWith('/api/proxy/asset') ||
       req.originalUrl.startsWith('/api/proxy/suggest') ||
       req.originalUrl.startsWith('/api/proxy/render') ||
+      req.originalUrl.startsWith('/api/proxy/submit') ||
       req.originalUrl.includes('/hls/') ||
       req.originalUrl.includes('/hls-gen/');
 

@@ -192,8 +192,18 @@ export function toProxyImageUrl(rawUrl?: string, serverNum: 1 | 2 | 3 = 2): stri
     ) {
       return `/api/v1/media-proxy?url=${encodeURIComponent(normalized)}`;
     }
-    if (host.endsWith('pximg.net') || host.endsWith('donmai.us')) {
+    if (host.endsWith('pximg.net') || host.endsWith('donmai.us') || host.endsWith('yande.re')) {
       return `/api/pixiv/image-proxy?url=${encodeURIComponent(normalized)}`;
+    }
+    if (
+      host.endsWith('momon-ga.com') ||
+      host.endsWith('momon-ga.me') ||
+      host.endsWith('ddd-smart.net') ||
+      host.endsWith('ita-do.com') ||
+      host.endsWith('rawkuma.net') ||
+      host.endsWith('rawkuma.com')
+    ) {
+      return `/api/manga/image-proxy?url=${encodeURIComponent(normalized)}`;
     }
     if (host.endsWith('nimg.jp') || host.endsWith('nicovideo.jp')) {
       return `/api/niconico/thumbnail-proxy?url=${encodeURIComponent(normalized)}`;

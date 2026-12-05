@@ -350,7 +350,7 @@ export function NiconicoView({ externalSearchQuery = '', initialContentId }: Nic
             )}
 
             <span className="font-display text-xl font-extrabold tracking-tight text-[#0f0f0f] dark:text-white">
-              niconico <span className="text-xs font-mono text-zinc-500">· 3専用サーバー</span>
+              niconico <span className="text-xs font-mono text-emerald-600 dark:text-emerald-400">· プロキシ専用3サーバー</span>
             </span>
 
             <div className="flex items-center gap-1 rounded-full bg-[#f2f2f2] dark:bg-[#272727] p-1 text-xs">

@@ -8,6 +8,8 @@ import {
   Globe,
   Home,
   Lock,
+  Maximize2,
+  Minimize2,
   Plus,
   RefreshCw,
   Search,
@@ -141,8 +143,43 @@ export function ProxyView({ externalQuery = '', initialUrl }: ProxyViewProps) {
     Record<string, { title?: string; snippet?: string }>
   >({});
 
+  const [isFullscreen, setIsFullscreen] = useState(false);
+
+  const containerRef = useRef<HTMLDivElement | null>(null);
   const suggestTimerRef = useRef<number | null>(null);
   const isComposingRef = useRef(false);
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && isFullscreen) {
+        setIsFullscreen(false);
+        if (document.fullscreenElement) {
+          document.exitFullscreen().catch(() => {});
+        }
+      }
+    };
+    const onFsChange = () => {
+      if (!document.fullscreenElement) {
+        setIsFullscreen(false);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    document.addEventListener('fullscreenchange', onFsChange);
+    return () => {
+      window.removeEventListener('keydown', onKey);
+      document.removeEventListener('fullscreenchange', onFsChange);
+    };
+  }, [isFullscreen]);
+
+  const toggleFullscreen = () => {
+    const next = !isFullscreen;
+    setIsFullscreen(next);
+    if (next && containerRef.current?.requestFullscreen) {
+      containerRef.current.requestFullscreen().catch(() => {});
+    } else if (!next && document.fullscreenElement) {
+      document.exitFullscreen().catch(() => {});
+    }
+  };
 
   const activeTab = useMemo(
     () => tabs.find((t) => t.id === activeTabId) || tabs[0],
@@ -452,7 +489,14 @@ export function ProxyView({ externalQuery = '', initialUrl }: ProxyViewProps) {
         ];
 
   return (
-    <div className="flex flex-col overflow-hidden rounded-2xl border border-zinc-200 dark:border-[#2a2a2a] bg-white dark:bg-[#161618] shadow-sm">
+    <div
+      ref={containerRef}
+      className={
+        isFullscreen
+          ? 'fixed inset-0 z-50 flex flex-col overflow-hidden bg-white dark:bg-[#121215]'
+          : 'flex flex-col overflow-hidden rounded-2xl border border-zinc-200 dark:border-[#2a2a2a] bg-white dark:bg-[#161618] shadow-sm'
+      }
+    >
       {/* 1. Authentic Browser Tab Strip */}
       <div className="flex items-center gap-1 overflow-x-auto no-scrollbar border-b border-zinc-200 dark:border-[#27272a] bg-[#eceef2] dark:bg-[#111113] px-2.5 pt-2">
         {tabs.map((tab) => {
@@ -730,6 +774,21 @@ export function ProxyView({ externalQuery = '', initialUrl }: ProxyViewProps) {
               ))}
             </select>
           </div>
+
+          <button
+            type="button"
+            onClick={toggleFullscreen}
+            title={isFullscreen ? '全画面を終了 (ESC)' : '全画面表示'}
+            aria-label={isFullscreen ? '全画面を終了' : '全画面表示'}
+            className={`flex h-10 items-center gap-1.5 rounded-full px-3.5 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
+              isFullscreen
+                ? 'bg-blue-600 text-white hover:bg-blue-700'
+                : 'border border-zinc-200 dark:border-[#34343c] bg-[#f8f8f8] dark:bg-[#141417] text-[#0f0f0f] dark:text-white hover:bg-[#e5e5e5] dark:hover:bg-[#27272e]'
+            }`}
+          >
+            {isFullscreen ? <Minimize2 className="h-3.5 w-3.5" /> : <Maximize2 className="h-3.5 w-3.5" />}
+            <span>{isFullscreen ? '全画面終了' : '全画面'}</span>
+          </button>
         </div>
       </div>
 
@@ -777,7 +836,7 @@ export function ProxyView({ externalQuery = '', initialUrl }: ProxyViewProps) {
       )}
 
       {/* 4. Active Tab Body */}
-      <div className="min-h-[68vh] bg-white dark:bg-[#121215]">
+      <div className={isFullscreen ? 'flex-1 min-h-0 flex flex-col bg-white dark:bg-[#121215] overflow-y-auto' : 'min-h-[68vh] bg-white dark:bg-[#121215]'}>
         {/* Mode A: Authentic Search Engine Start Page */}
         {activeTab.mode === 'home' && (
           <div className="mx-auto flex max-w-3xl flex-col items-center justify-center gap-8 px-4 py-12 sm:py-16">
@@ -971,14 +1030,35 @@ export function ProxyView({ externalQuery = '', initialUrl }: ProxyViewProps) {
 
         {/* Mode C: Full-Bleed Sandboxed Proxied Website Frame */}
         {activeTab.mode === 'browse' && activeUrl && (
-          <div className="flex flex-col">
+          <div className={isFullscreen ? 'flex-1 min-h-0 flex flex-col' : 'flex flex-col'}>
             <div className="flex flex-wrap items-center justify-between gap-2 border-b border-zinc-200 dark:border-[#27272a] bg-[#f8f9fa] dark:bg-[#18181c] px-4 py-1.5 text-[11px]">
               <span className="font-mono text-[#606060] dark:text-[#9ca3af] truncate max-w-full">
                 プロキシ {serverNum}号機経由: {activeUrl}
               </span>
-              <span className="font-mono text-emerald-600 dark:text-emerald-400 shrink-0">
-                画像プロキシ有効 · スクリプト遮断
-              </span>
+              <div className="flex items-center gap-2 shrink-0">
+                <div className="flex items-center gap-1">
+                  {([1, 2, 3] as const).map((n) => (
+                    <button
+                      key={n}
+                      type="button"
+                      onClick={() => {
+                        setServerNum(n);
+                        updateTabById(activeTab.id, (t) => ({ ...t, iframeNonce: t.iframeNonce + 1 }));
+                      }}
+                      className={`rounded px-2 py-0.5 font-mono text-[10px] font-semibold ${
+                        serverNum === n
+                          ? 'bg-blue-600 text-white'
+                          : 'bg-zinc-200/80 dark:bg-[#27272e] text-[#606060] dark:text-[#9ca3af] hover:text-[#0f0f0f] dark:hover:text-white'
+                      }`}
+                    >
+                      {n}号機
+                    </button>
+                  ))}
+                </div>
+                <span className="font-mono text-emerald-600 dark:text-emerald-400">
+                  画像プロキシ有効 · スクリプト遮断
+                </span>
+              </div>
             </div>
 
             {activeTab.viewMode === 'rendered' ? (
@@ -988,7 +1068,7 @@ export function ProxyView({ externalQuery = '', initialUrl }: ProxyViewProps) {
                 sandbox="allow-forms"
                 referrerPolicy="no-referrer"
                 title={`Proxy ${activeUrl}`}
-                className="h-[74vh] w-full border-0 bg-white"
+                className={isFullscreen ? 'flex-1 w-full border-0 bg-white' : 'h-[76vh] w-full border-0 bg-white'}
               />
             ) : (
               <div className="mx-auto flex w-full max-w-3xl flex-col gap-4 p-5 sm:p-8">

@@ -266,8 +266,8 @@ export default function App() {
   const guidePlatforms = [
     { id: 'pixiv' as const, label: 'Pixiv / R-18', icon: ImageIcon, accent: '#0096fa' },
     { id: 'niconico' as const, label: 'ニコニコ動画', icon: Tv, accent: undefined },
-    { id: 'manga' as const, label: '漫画 (広告なし)', icon: BookOpen, accent: '#ff0033' },
-    { id: 'proxy' as const, label: 'ステルス Web ブラウザ', icon: Globe, accent: '#2563eb' },
+    { id: 'manga' as const, label: '漫画 / Raw (広告なし)', icon: BookOpen, accent: '#ff0033' },
+    { id: 'proxy' as const, label: '全画面プロキシブラウザ', icon: Globe, accent: '#2563eb' },
   ];
 
   const guideSystem = [
@@ -398,7 +398,7 @@ export default function App() {
                       : searchPlatform === 'niconico'
                         ? 'ニコニコ動画・sm番号...'
                         : searchPlatform === 'manga'
-                          ? '漫画タイトル・サークル検索...'
+                          ? '漫画タイトル・漫画Raw検索...'
                           : 'YouTube動画を検索...'
                 }
                 className="h-11 w-full rounded-l-full sm:rounded-l-none border border-zinc-300 dark:border-[#303030] bg-white dark:bg-[#121212] pl-4 pr-9 text-sm text-[#0f0f0f] dark:text-[#f1f1f1] placeholder:text-[#606060] dark:placeholder:text-[#888888] focus:border-blue-500 focus:outline-none"
